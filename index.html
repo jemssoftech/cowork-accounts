@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f766e">
+  <meta name="robots" content="noindex, nofollow">
+  <title>CoWork Accounts</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- LOGIN -->
+  <div id="login" class="login hidden">
+    <form id="loginForm" class="login-box" autocomplete="on">
+      <div class="logo" data-icon="wallet"></div>
+      <h1>CoWork Accounts</h1>
+      <p class="muted">Admin login</p>
+      <label>User ID<input name="user" autocomplete="username" required></label>
+      <label>Password<input name="pass" type="password" autocomplete="current-password" required></label>
+      <button class="btn primary block" type="submit">Login</button>
+      <p id="loginErr" class="err"></p>
+    </form>
+  </div>
+
+  <!-- APP -->
+  <div id="app" class="hidden">
+    <header class="top">
+      <div class="brand"><span data-icon="wallet"></span><span id="brand">CoWork</span></div>
+      <input type="month" id="month" aria-label="Month">
+      <button id="sync" class="sync" title="Sync now" aria-label="Sync status"><i class="dot"></i><span>Local</span></button>
+    </header>
+
+    <main id="main"></main>
+
+    <nav class="tabs">
+      <button data-view="home" class="on"><span data-icon="home"></span>Home</button>
+      <button data-view="entries"><span data-icon="receipt"></span>Entries</button>
+      <button data-view="coworkers"><span data-icon="users"></span>Coworkers</button>
+      <button data-view="settings"><span data-icon="settings"></span>Settings</button>
+    </nav>
+  </div>
+
+  <div id="modal" class="modal hidden"><div class="sheet" id="sheet"></div></div>
+  <div id="toast" class="toast"></div>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

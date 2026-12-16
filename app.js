@@ -1,0 +1,683 @@
+/* CoWork Accounts — static app (GitHub Pages). Data: browser localStorage + optional GitHub repo sync (data.json). */
+(function () {
+  'use strict';
+
+  const CFG = window.APP_CONFIG || {};
+  const LS_DATA = 'cw_data_v1', LS_SYNC = 'cw_sync_v1', LS_AUTH = 'cw_auth_v1', LS_LASTP = 'cw_lastpartner';
+
+  // ---------- helpers ----------
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const z = n => String(n).padStart(2, '0');
+  const ymd = (d = new Date()) => `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`;
+  const curMonth = () => ymd().slice(0, 7);
+  const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  const num = v => { const n = parseFloat(v); return isFinite(n) ? n : 0; };
+  const r2 = n => Math.round(n * 100) / 100;
+  const inr = n => (n < 0 ? '-₹' : '₹') + Math.abs(r2(n)).toLocaleString('en-IN');
+  const monthLabel = m => { const [y, mo] = m.split('-').map(Number); return new Date(y, mo - 1, 1).toLocaleString('en-IN', { month: 'short', year: 'numeric' }); };
+  const lastDay = m => { const [y, mo] = m.split('-').map(Number); return ymd(new Date(y, mo, 0)); };
+  const fmtDate = d => { if (!d) return ''; const [y, m, dd] = d.split('-').map(Number); return new Date(y, m - 1, dd).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }); };
+  async function sha256(text) {
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+    return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  // ---------- icons (Lucide, MIT) ----------
+  const ICONS = {
+    home: '<path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/>',
+    receipt: '<path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"/><path d="M12 17.5v-11"/>',
+    users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+    settings: '<path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M2 14h4"/><path d="M10 8h4"/><path d="M18 16h4"/>',
+    wallet: '<path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/>',
+    in: '<path d="M17 7 7 17"/><path d="M17 17H7V7"/>',
+    out: '<path d="M7 7h10v10"/><path d="M7 17 17 7"/>',
+    transfer: '<path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/>',
+    download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
+    upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/>',
+    plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+    x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+    check: '<path d="M20 6 9 17l-5-5"/>',
+    arrow: '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
+    logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
+    inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>'
+  };
+  const ic = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n] || ''}</svg>`;
+  $$('[data-icon]').forEach(el => el.innerHTML = ic(el.dataset.icon));
+
+  function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 2200); }
+
+  // ---------- data ----------
+  const DEFAULT_CATS = ['Rent', 'Electricity', 'Internet', 'Cleaning / Housekeeping', 'Maintenance / Repair', 'Tea / Coffee / Water', 'Staff Salary', 'Stationery', 'Furniture / Equipment', 'Marketing', 'Other'];
+  function defaultData() {
+    return {
+      version: 1,
+      settings: {
+        updatedAt: 0,
+        businessName: 'My Co-Working',
+        partners: [
+          { id: 'p1', name: 'Partner 1', share: 1 },
+          { id: 'p2', name: 'Partner 2', share: 1 },
+          { id: 'p3', name: 'Partner 3', share: 1 }
+        ],
+        categories: DEFAULT_CATS.slice()
+      },
+      coworkers: [],
+      txns: []
+    };
+  }
+  function normalize(d) {
+    const def = defaultData();
+    d.settings = Object.assign({}, def.settings, d.settings || {});
+    d.coworkers = Array.isArray(d.coworkers) ? d.coworkers : [];
+    d.txns = Array.isArray(d.txns) ? d.txns : [];
+    return d;
+  }
+  function loadLocal() { try { const d = JSON.parse(localStorage.getItem(LS_DATA)); if (d && d.settings) return normalize(d); } catch (e) { } return defaultData(); }
+  function saveLocal() { localStorage.setItem(LS_DATA, JSON.stringify(DB)); }
+
+  let DB = loadLocal();
+  let SYNC = Object.assign({ owner: '', repo: '', branch: 'main', path: 'data.json', token: '' }, JSON.parse(localStorage.getItem(LS_SYNC) || '{}'));
+  const state = { view: 'home', month: curMonth(), filter: 'all' };
+
+  const live = a => a.filter(x => !x.deleted);
+  const partners = () => DB.settings.partners;
+  const pName = id => (partners().find(p => p.id === id) || {}).name || '—';
+  const cwById = id => DB.coworkers.find(c => c.id === id);
+  const lastPartner = () => { const p = localStorage.getItem(LS_LASTP); return partners().some(x => x.id === p) ? p : ''; };
+
+  function commit(msg) { saveLocal(); render(); if (msg) toast(msg); syncNow(); }
+  function upsert(list, obj) {
+    obj.updatedAt = Date.now();
+    const i = DB[list].findIndex(x => x.id === obj.id);
+    if (i >= 0) DB[list][i] = obj; else DB[list].push(obj);
+  }
+  function softDelete(list, id) { const x = DB[list].find(x => x.id === id); if (x) { x.deleted = true; x.updatedAt = Date.now(); } }
+
+  // merge two copies (used by sync & import): newest record wins, deletions kept as tombstones
+  function mergeList(a = [], b = []) {
+    const m = new Map(); a.forEach(x => m.set(x.id, x));
+    b.forEach(y => { const x = m.get(y.id); if (!x || (y.updatedAt || 0) > (x.updatedAt || 0)) m.set(y.id, y); });
+    return [...m.values()];
+  }
+  function mergeData(local, remote) {
+    remote = normalize(remote);
+    return {
+      version: 1,
+      settings: (remote.settings.updatedAt || 0) > (local.settings.updatedAt || 0) ? remote.settings : local.settings,
+      coworkers: mergeList(local.coworkers, remote.coworkers),
+      txns: mergeList(local.txns, remote.txns)
+    };
+  }
+
+  // ---------- calculations ----------
+  function monthTxns(m) { return live(DB.txns).filter(t => (t.date || '').startsWith(m)); }
+
+  function summary(m) {
+    const tx = monthTxns(m);
+    let inc = 0, exp = 0; const per = {}, cats = {};
+    partners().forEach(p => per[p.id] = { received: 0, spent: 0, tin: 0, tout: 0 });
+    for (const t of tx) {
+      const a = num(t.amount);
+      if (t.type === 'in') { inc += a; if (per[t.partnerId]) per[t.partnerId].received += a; }
+      else if (t.type === 'out') { exp += a; if (per[t.partnerId]) per[t.partnerId].spent += a; const c = t.category || 'Other'; cats[c] = (cats[c] || 0) + a; }
+      else if (t.type === 'transfer') { if (per[t.partnerId]) per[t.partnerId].tout += a; if (per[t.toPartnerId]) per[t.toPartnerId].tin += a; }
+    }
+    const profit = inc - exp;
+    const totalShare = partners().reduce((s, p) => s + num(p.share), 0) || 1;
+    const rows = partners().map(p => {
+      const r = per[p.id];
+      const holding = r.received - r.spent - r.tout + r.tin; // cash that partner is holding for the business
+      const shareAmt = profit * num(p.share) / totalShare;    // what partner should finally keep
+      return Object.assign({}, p, r, { holding, shareAmt, diff: holding - shareAmt });
+    });
+    // who pays whom (minimum transfers)
+    const give = rows.filter(r => r.diff > 0.5).map(r => ({ id: r.id, amt: r.diff })).sort((a, b) => b.amt - a.amt);
+    const get = rows.filter(r => r.diff < -0.5).map(r => ({ id: r.id, amt: -r.diff })).sort((a, b) => b.amt - a.amt);
+    const settle = []; let i = 0, j = 0;
+    while (i < give.length && j < get.length) {
+      const a = Math.min(give[i].amt, get[j].amt);
+      settle.push({ from: give[i].id, to: get[j].id, amt: r2(a) });
+      give[i].amt -= a; get[j].amt -= a;
+      if (give[i].amt < 0.5) i++;
+      if (get[j].amt < 0.5) j++;
+    }
+    return { inc, exp, profit, rows, settle, cats, count: tx.length };
+  }
+
+  function dues(m) {
+    const start = m + '-01', end = lastDay(m);
+    return live(DB.coworkers)
+      .filter(c => (!c.startDate || c.startDate <= end) && (!c.endDate || c.endDate >= start))
+      .map(c => {
+        const due = num(c.seats) * num(c.price);
+        const paid = live(DB.txns).filter(t => t.type === 'in' && t.coworkerId === c.id && t.forMonth === m).reduce((s, t) => s + num(t.amount), 0);
+        return { c, due, paid, pending: Math.max(0, due - paid) };
+      })
+      .sort((a, b) => (b.pending > 0) - (a.pending > 0) || a.c.name.localeCompare(b.c.name));
+  }
+  const isLeft = c => c.endDate && c.endDate < ymd();
+
+  // ---------- auth ----------
+  async function checkLogin(user, pass) {
+    return user.trim() === CFG.username && (await sha256(pass)) === CFG.passwordHash;
+  }
+  const isAuthed = () => localStorage.getItem(LS_AUTH) === CFG.passwordHash;
+  function showLogin() { $('#app').classList.add('hidden'); $('#login').classList.remove('hidden'); }
+  function showApp() { $('#login').classList.add('hidden'); $('#app').classList.remove('hidden'); render(); syncNow(); }
+
+  $('#loginForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    try {
+      if (await checkLogin(f.get('user'), f.get('pass'))) { localStorage.setItem(LS_AUTH, CFG.passwordHash); e.target.reset(); $('#loginErr').textContent = ''; showApp(); }
+      else $('#loginErr').textContent = 'Galat User ID ya Password';
+    } catch (err) { $('#loginErr').textContent = 'Browser support nahi kar raha. https link se kholo.'; }
+  });
+
+  // ---------- GitHub sync ----------
+  const syncOn = () => !!(SYNC.owner && SYNC.repo && SYNC.token && SYNC.path);
+  let syncing = false, syncAgain = false;
+  function setSync(text, cls) { const b = $('#sync'); $('span', b).textContent = text; b.className = 'sync ' + (cls || ''); }
+  function b64encode(str) { const bytes = new TextEncoder().encode(str); let bin = ''; bytes.forEach(b => bin += String.fromCharCode(b)); return btoa(bin); }
+  function b64decode(b64) { const bin = atob(b64.replace(/\s/g, '')); return new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0))); }
+  function ghUrl() { return `https://api.github.com/repos/${encodeURIComponent(SYNC.owner)}/${encodeURIComponent(SYNC.repo)}/contents/${SYNC.path.split('/').map(encodeURIComponent).join('/')}`; }
+  const ghHeaders = () => ({ 'Authorization': 'Bearer ' + SYNC.token, 'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' });
+
+  async function ghGet() {
+    const res = await fetch(ghUrl() + '?ref=' + encodeURIComponent(SYNC.branch || 'main'), { headers: ghHeaders(), cache: 'no-store' });
+    if (res.status === 404) return { data: null, sha: null };
+    if (!res.ok) throw new Error('GitHub ' + res.status + (res.status === 401 ? ' (token galat)' : ''));
+    const j = await res.json();
+    return { data: JSON.parse(b64decode(j.content)), sha: j.sha };
+  }
+  async function ghPut(text, sha) {
+    const body = { message: 'Update data ' + new Date().toISOString(), content: b64encode(text), branch: SYNC.branch || 'main' };
+    if (sha) body.sha = sha;
+    return fetch(ghUrl(), { method: 'PUT', headers: Object.assign({ 'Content-Type': 'application/json' }, ghHeaders()), body: JSON.stringify(body) });
+  }
+
+  async function syncNow(manual) {
+    if (!syncOn()) { setSync('Local only', ''); if (manual) toast('Sync set nahi hai — Settings me GitHub details daalo'); return; }
+    if (syncing) { syncAgain = true; return; }
+    syncing = true; setSync('Syncing…', 'busy');
+    try {
+      let done = false;
+      for (let attempt = 0; attempt < 4 && !done; attempt++) {
+        const remote = await ghGet();
+        const before = JSON.stringify(DB);
+        DB = remote.data ? mergeData(DB, remote.data) : DB;
+        saveLocal();
+        const text = JSON.stringify(DB);
+        if (remote.data && JSON.stringify(normalize(remote.data)) === text) { done = true; }
+        else {
+          const res = await ghPut(text, remote.sha);
+          if (res.ok) done = true;
+          else if (res.status !== 409 && res.status !== 422) throw new Error('GitHub save ' + res.status);
+        }
+        if (before !== JSON.stringify(DB)) render();
+      }
+      if (!done) throw new Error('Conflict, dubara try karo');
+      const t = new Date();
+      setSync('Synced ' + z(t.getHours()) + ':' + z(t.getMinutes()), 'ok');
+      if (manual) toast('Sync ho gaya ✓');
+    } catch (e) {
+      setSync('Sync error', 'bad');
+      if (manual) toast(e.message || 'Sync fail');
+      console.warn(e);
+    } finally {
+      syncing = false;
+      if (syncAgain) { syncAgain = false; syncNow(); }
+    }
+  }
+  $('#sync').addEventListener('click', () => syncNow(true));
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && isAuthed()) syncNow(); });
+
+  // ---------- render ----------
+  function render() {
+    $('#brand').textContent = DB.settings.businessName || 'CoWork';
+    $('#month').value = state.month;
+    $$('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.view === state.view));
+    const views = { home: viewHome, entries: viewEntries, coworkers: viewCoworkers, settings: viewSettings };
+    $('#main').innerHTML = views[state.view]();
+  }
+
+  function txnTitle(t) {
+    if (t.type === 'in') { const c = cwById(t.coworkerId); return c ? c.name : (t.source || 'Other income'); }
+    if (t.type === 'out') return t.category || 'Expense';
+    return `${pName(t.partnerId)} → ${pName(t.toPartnerId)}`;
+  }
+  function txnSub(t) {
+    const bits = [fmtDate(t.date)];
+    if (t.type === 'in') { bits.push('Recd: ' + pName(t.partnerId)); if (t.forMonth) bits.push('for ' + monthLabel(t.forMonth)); }
+    if (t.type === 'out') bits.push('Paid: ' + pName(t.partnerId));
+    if (t.type === 'transfer') bits.push('Partner transfer');
+    if (t.mode) bits.push(t.mode);
+    if (t.note) bits.push(t.note);
+    return bits.join(' · ');
+  }
+  function txnItem(t) {
+    const sign = t.type === 'in' ? '+' : t.type === 'out' ? '−' : '';
+    const cls = t.type === 'in' ? 'c-in' : t.type === 'out' ? 'c-out' : 'c-tr';
+    return `<div class="item" data-act="edit-txn" data-id="${t.id}">
+      <div class="ico ${t.type}">${ic(t.type)}</div>
+      <div class="grow"><div class="t1">${esc(txnTitle(t))}</div><div class="t2">${esc(txnSub(t))}</div></div>
+      <div class="amt ${cls}">${sign}${inr(num(t.amount))}</div></div>`;
+  }
+
+  function viewHome() {
+    const m = state.month, s = summary(m), d = dues(m);
+    const dueT = d.reduce((a, x) => a + x.due, 0), paidT = d.reduce((a, x) => a + Math.min(x.paid, x.due), 0), pendT = d.reduce((a, x) => a + x.pending, 0);
+    const maxCat = Math.max(1, ...Object.values(s.cats));
+    const recent = monthTxns(m).sort((a, b) => (b.date + b.createdAt).localeCompare(a.date + a.createdAt)).slice(0, 5);
+
+    return `
+    <div class="actions">
+      <button class="big in" data-act="new-in"><span class="bi">${ic('in','lg')}</span><span><b>Money In</b><small>Seat rent / income</small></span></button>
+      <button class="big out" data-act="new-out"><span class="bi">${ic('out','lg')}</span><span><b>Money Out</b><small>Expense / kharcha</small></span></button>
+    </div>
+
+    <div class="stats">
+      <div class="stat in"><div class="k">Income</div><div class="v c-in">${inr(s.inc)}</div></div>
+      <div class="stat out"><div class="k">Expense</div><div class="v c-out">${inr(s.exp)}</div></div>
+      <div class="stat pf"><div class="k">Profit</div><div class="v ${s.profit < 0 ? 'c-out' : ''}">${inr(s.profit)}</div></div>
+    </div>
+
+    <div class="cols"><div>
+    <section class="card">
+      <h3>Partners · ${monthLabel(m)}</h3>
+      <div class="partners">
+        ${s.rows.map(r => `
+          <div class="pcard">
+            <div class="row between"><span class="name">${esc(r.name)}</span>
+              ${r.diff > 0.5 ? `<span class="chip give">Dena hai ${inr(r.diff)}</span>` : r.diff < -0.5 ? `<span class="chip get">Lena hai ${inr(-r.diff)}</span>` : `<span class="chip ok">${ic('check','sm')} Clear</span>`}
+            </div>
+            <div class="kv">
+              <div>Income received<b class="c-in">${inr(r.received)}</b></div>
+              <div>Expense paid<b class="c-out">${inr(r.spent)}</b></div>
+              <div>Cash holding<b>${inr(r.holding)}</b></div>
+              <div>Profit share<b>${inr(r.shareAmt)}</b></div>
+            </div>
+          </div>`).join('')}
+      </div>
+    </section>
+
+    <section class="card">
+      <h3>Month-end settlement <button class="link" data-act="new-transfer">${ic('transfer','sm')} Transfer</button></h3>
+      ${s.count === 0 ? `<p class="muted">Is month me koi entry nahi.</p>` : s.settle.length ? s.settle.map(x => `
+        <div class="settle">
+          <div class="grow"><div class="who">${esc(pName(x.from))} ${ic('arrow','sm')} ${esc(pName(x.to))}</div><div class="t2">ko dena hai</div></div>
+          <div class="amt">${inr(x.amt)}</div>
+          <button class="btn sm primary" data-act="settle" data-from="${x.from}" data-to="${x.to}" data-amt="${x.amt}">${ic('check','sm')} Paid</button>
+        </div>`).join('') : `<div class="clear-box">${ic('check')} Sab clear hai</div>`}
+      <div class="note">Profit share ke hisab se: jisne zyada cash rakha hai woh dusre partner ko deta hai. "Paid" dabane par transfer entry ban jayegi aur hisab clear ho jayega.</div>
+    </section>
+    </div><div>
+
+    <section class="card">
+      <h3>Seat rent · ${monthLabel(m)} <span class="chip ${pendT > 0 ? 'warn' : 'get'}">Pending ${inr(pendT)}</span></h3>
+      <div class="t2">Expected ${inr(dueT)} · Collected ${inr(paidT)}</div>
+      <div class="progress" role="progressbar" aria-label="Rent collected" aria-valuenow="${dueT ? Math.round(paidT / dueT * 100) : 0}" aria-valuemin="0" aria-valuemax="100"><i style="width:${dueT ? (paidT / dueT * 100).toFixed(1) : 0}%"></i></div>
+      ${d.length ? `<div class="list">${d.map(x => `
+        <div class="item" data-act="${x.pending > 0 ? 'collect' : 'edit-cw'}" data-id="${x.c.id}">
+          <div class="ico cw">${esc((x.c.name || '?')[0].toUpperCase())}</div>
+          <div class="grow"><div class="t1">${esc(x.c.name)}</div><div class="t2">${num(x.c.seats)} seat × ${inr(num(x.c.price))} = ${inr(x.due)}${x.paid ? ' · paid ' + inr(x.paid) : ''}</div></div>
+          ${x.pending > 0 ? `<button class="btn sm" data-act="collect" data-id="${x.c.id}">Collect ${inr(x.pending)}</button>` : `<span class="chip get">${ic('check','sm')} Paid</span>`}
+        </div>`).join('')}</div>` : `<p class="muted">Koi coworker nahi. <button class="link" data-act="new-cw">${ic('plus','sm')} Add coworker</button></p>`}
+    </section>
+
+    ${Object.keys(s.cats).length ? `<section class="card"><h3>Expense by category</h3>
+      ${Object.entries(s.cats).sort((a, b) => b[1] - a[1]).map(([c, v]) => `
+        <div class="catrow"><div class="row between"><span>${esc(c)}</span><b>${inr(v)}</b></div><div class="bar"><i style="width:${(v / maxCat * 100).toFixed(1)}%"></i></div></div>`).join('')}
+    </section>` : ''}
+
+    <section class="card">
+      <h3>Recent entries <button class="link" data-act="go" data-view="entries">See all ${ic('arrow','sm')}</button></h3>
+      ${recent.length ? `<div class="list">${recent.map(txnItem).join('')}</div>` : `<p class="muted">Abhi koi entry nahi.</p>`}
+    </section>
+    </div></div>`;
+  }
+
+  function viewEntries() {
+    const m = state.month;
+    let tx = monthTxns(m);
+    if (state.filter !== 'all') tx = tx.filter(t => t.type === state.filter);
+    tx.sort((a, b) => (b.date + (b.createdAt || '')).localeCompare(a.date + (a.createdAt || '')));
+    const s = summary(m);
+    const f = (k, l) => `<button data-act="filter" data-f="${k}" class="${state.filter === k ? 'on' : ''}">${l}</button>`;
+    return `
+    <div class="actions">
+      <button class="big in" data-act="new-in"><span class="bi">${ic('in','lg')}</span><span><b>Money In</b><small>Income</small></span></button>
+      <button class="big out" data-act="new-out"><span class="bi">${ic('out','lg')}</span><span><b>Money Out</b><small>Expense</small></span></button>
+    </div>
+    <section class="card">
+      <h3>Entries · ${monthLabel(m)} <button class="btn sm" data-act="csv-month">${ic('download','sm')} CSV</button></h3>
+      <div class="t2" style="margin-bottom:10px">In ${inr(s.inc)} · Out ${inr(s.exp)} · Profit ${inr(s.profit)}</div>
+      <div class="chips">${f('all', 'All')}${f('in', 'Money In')}${f('out', 'Money Out')}${f('transfer', 'Transfers')}</div>
+      ${tx.length ? `<div class="list">${tx.map(txnItem).join('')}</div>` : `<div class="empty">${ic('inbox')}<div>Is month me koi entry nahi</div></div>`}
+      <div class="row" style="margin-top:10px"><button class="link" data-act="new-transfer">${ic('transfer','sm')} Partner transfer</button></div>
+    </section>`;
+  }
+
+  function viewCoworkers() {
+    const all = live(DB.coworkers).sort((a, b) => isLeft(a) - isLeft(b) || a.name.localeCompare(b.name));
+    const active = all.filter(c => !isLeft(c));
+    const seats = active.reduce((s, c) => s + num(c.seats), 0);
+    const monthly = active.reduce((s, c) => s + num(c.seats) * num(c.price), 0);
+    return `
+    <div class="stats">
+      <div class="stat"><div class="k">Active</div><div class="v">${active.length}</div></div>
+      <div class="stat"><div class="k">Seats</div><div class="v">${seats}</div></div>
+      <div class="stat"><div class="k">Monthly</div><div class="v c-in">${inr(monthly)}</div></div>
+    </div>
+    <section class="card">
+      <h3>Coworkers <button class="btn sm primary" data-act="new-cw">${ic('plus','sm')} Add</button></h3>
+      ${all.length ? `<div class="list">${all.map(c => `
+        <div class="item" data-act="edit-cw" data-id="${c.id}">
+          <div class="ico cw">${esc((c.name || '?')[0].toUpperCase())}</div>
+          <div class="grow">
+            <div class="t1">${esc(c.name)} ${isLeft(c) ? '<span class="chip ok">Left</span>' : ''}</div>
+            <div class="t2">${num(c.seats)} seat × ${inr(num(c.price))}${c.phone ? ' · ' + esc(c.phone) : ''}${c.startDate ? ' · from ' + fmtDate(c.startDate) : ''}</div>
+          </div>
+          <div class="amt">${inr(num(c.seats) * num(c.price))}<div class="t2" style="text-align:right">/month</div></div>
+        </div>`).join('')}</div>` : `<div class="empty">Abhi koi coworker nahi.<br><br><button class="btn primary" data-act="new-cw">${ic('plus','sm')} Add coworker</button></div>`}
+    </section>`;
+  }
+
+  function viewSettings() {
+    const st = DB.settings;
+    return `
+    <section class="card">
+      <h3>Business & partners</h3>
+      <form data-form="settings">
+        <label>Co-working name<input name="businessName" value="${esc(st.businessName)}"></label>
+        ${st.partners.map((p, i) => `
+          <div class="grid2">
+            <label>Partner ${i + 1} name<input name="pname_${i}" value="${esc(p.name)}" required></label>
+            <label>Profit share (%)<input name="pshare_${i}" type="number" step="0.01" min="0" value="${esc(p.share)}"></label>
+          </div>`).join('')}
+        <div class="hint">Barabar share ke liye teeno me same number rakho (jaise 1,1,1 ya 33.33).</div>
+        <label>Expense categories (har line me ek)<textarea name="categories" rows="6">${esc(st.categories.join('\n'))}</textarea></label>
+        <button class="btn primary block">Save</button>
+      </form>
+    </section>
+
+    <section class="card">
+      <h3>GitHub data sync ${syncOn() ? '<span class="chip get">ON</span>' : '<span class="chip ok">OFF</span>'}</h3>
+      <p class="note" style="margin-top:0">Teeno partners ke phone me same data dikhe uske liye. Data ek <b>private</b> GitHub repo ki <code>data.json</code> file me save hota hai. Steps README me hai.</p>
+      <form data-form="sync">
+        <div class="grid2">
+          <label>GitHub username<input name="owner" value="${esc(SYNC.owner)}" placeholder="yourname" autocapitalize="off"></label>
+          <label>Data repo (private)<input name="repo" value="${esc(SYNC.repo)}" placeholder="cowork-data" autocapitalize="off"></label>
+          <label>Branch<input name="branch" value="${esc(SYNC.branch)}"></label>
+          <label>File<input name="path" value="${esc(SYNC.path)}"></label>
+        </div>
+        <label>Access token<input name="token" type="password" value="${esc(SYNC.token)}" placeholder="github_pat_…" autocomplete="off"></label>
+        <div class="hint">Token sirf is phone/browser me save hota hai, code me nahi.</div>
+        <div class="row"><button class="btn primary grow">Save & Sync</button>${syncOn() ? '<button type="button" class="btn danger" data-act="sync-off">Turn off</button>' : ''}</div>
+      </form>
+    </section>
+
+    <section class="card">
+      <h3>Backup / Export</h3>
+      <div class="btnrow">
+        <button class="btn" data-act="csv-all">${ic('download','sm')} All entries CSV</button>
+        <button class="btn" data-act="csv-cw">${ic('download','sm')} Coworkers CSV</button>
+        <button class="btn" data-act="json-export">${ic('download','sm')} Full backup (JSON)</button>
+        <label class="btn" style="margin:0;color:var(--ink)">${ic('upload','sm')} Restore JSON<input type="file" accept=".json,application/json" id="importFile" hidden></label>
+      </div>
+      <div class="note">CSV Excel / Google Sheets me khul jata hai. Restore karne par data merge hota hai (kuch delete nahi hota).</div>
+    </section>
+
+    <section class="card">
+      <h3>Change password</h3>
+      <form data-form="hash">
+        <div class="grid2">
+          <label>New User ID<input name="u" value="${esc(CFG.username)}" autocapitalize="off"></label>
+          <label>New password<input name="p" type="password" required minlength="6"></label>
+        </div>
+        <button class="btn block">Generate</button>
+      </form>
+      <div id="hashOut"></div>
+    </section>
+
+    <button class="btn danger block" data-act="logout" style="margin-bottom:20px">${ic('logout','sm')} Logout</button>`;
+  }
+
+  // ---------- modal / forms ----------
+  function openModal(html) { $('#sheet').innerHTML = html; $('#modal').classList.remove('hidden'); const f = $('#sheet input:not([type=hidden]):not([type=radio]), #sheet select'); }
+  function closeModal() { $('#modal').classList.add('hidden'); $('#sheet').innerHTML = ''; }
+  $('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
+
+  const seg = (name, opts, val) => `<div class="seg">${opts.map(([v, l]) => `<label><input type="radio" name="${name}" value="${esc(v)}" ${v === val ? 'checked' : ''}>${esc(l)}</label>`).join('')}</div>`;
+  const partnerOpts = () => partners().map(p => [p.id, p.name]);
+  const MODES = [['Cash', 'Cash'], ['UPI', 'UPI'], ['Bank', 'Bank']];
+  const defDate = () => state.month === curMonth() ? ymd() : state.month + '-01';
+
+  function txnForm(type, t, pre) {
+    const editing = !!t;
+    t = t || Object.assign({ id: '', type, date: defDate(), amount: '', partnerId: lastPartner(), toPartnerId: '', mode: 'Cash', note: '', coworkerId: '', forMonth: state.month, category: '', source: '' }, pre || {});
+    const title = { in: 'Money In', out: 'Money Out', transfer: 'Partner Transfer' }[type];
+    let body = '';
+    if (type === 'in') {
+      const cws = live(DB.coworkers).filter(c => !isLeft(c) || c.id === t.coworkerId).sort((a, b) => a.name.localeCompare(b.name));
+      body = `
+        <label>Coworker<select name="coworkerId" id="f_cw">
+          <option value="">— Other income (no coworker) —</option>
+          ${cws.map(c => `<option value="${c.id}" ${c.id === t.coworkerId ? 'selected' : ''}>${esc(c.name)} (${num(c.seats)} × ${inr(num(c.price))})</option>`).join('')}
+        </select></label>
+        <div id="f_cwbox" class="${t.coworkerId ? '' : 'hidden'}"><label>Rent for month<input type="month" name="forMonth" id="f_fm" value="${esc(t.forMonth || state.month)}"></label></div>
+        <div id="f_srcbox" class="${t.coworkerId ? 'hidden' : ''}"><label>Income from<input name="source" value="${esc(t.source)}" placeholder="e.g. Meeting room, Day pass"></label></div>
+        <label>Amount (₹)<input name="amount" id="f_amt" type="number" inputmode="decimal" step="0.01" min="0" value="${esc(t.amount)}" required></label>
+        <div id="f_dueinfo" class="hint"></div>
+        <div class="field"><span class="lbl">Payment kisne receive kiya?</span>${seg('partnerId', partnerOpts(), t.partnerId)}</div>`;
+    } else if (type === 'out') {
+      const cats = DB.settings.categories.slice(); if (t.category && !cats.includes(t.category)) cats.push(t.category);
+      body = `
+        <label>Expense type<select name="category" required>
+          <option value="">Select…</option>${cats.map(c => `<option ${c === t.category ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+        </select></label>
+        <label>Amount (₹)<input name="amount" type="number" inputmode="decimal" step="0.01" min="0" value="${esc(t.amount)}" required></label>
+        <div class="field"><span class="lbl">Kharcha kisne kiya (kisne pay kiya)?</span>${seg('partnerId', partnerOpts(), t.partnerId)}</div>`;
+    } else {
+      body = `
+        <div class="field"><span class="lbl">Kisne diya (From)</span>${seg('partnerId', partnerOpts(), t.partnerId)}</div>
+        <div class="field"><span class="lbl">Kisko diya (To)</span>${seg('toPartnerId', partnerOpts(), t.toPartnerId)}</div>
+        <label>Amount (₹)<input name="amount" type="number" inputmode="decimal" step="0.01" min="0" value="${esc(t.amount)}" required></label>`;
+    }
+    openModal(`
+      <h2><span class="tag"><span class="ico ${type}">${ic(type, 'sm')}</span>${editing ? 'Edit ' : ''}${title}</span><button type="button" class="x" data-act="close" aria-label="Close">${ic('x')}</button></h2>
+      <form data-form="txn" data-type="${type}" data-id="${esc(t.id)}">
+        ${body}
+        <div class="field"><span class="lbl">Mode</span>${seg('mode', MODES, t.mode || 'Cash')}</div>
+        <label>Date<input type="date" name="date" value="${esc(t.date)}" required></label>
+        <label>Note (optional)<input name="note" value="${esc(t.note)}" placeholder="${type === 'out' ? 'e.g. June light bill' : ''}"></label>
+        <p class="err" id="f_err"></p>
+        <div class="foot">
+          ${editing ? `<button type="button" class="btn danger" data-act="del-txn" data-id="${t.id}">Delete</button>` : ''}
+          <button class="btn primary">${editing ? 'Update' : 'Save'}</button>
+        </div>
+      </form>`);
+
+    if (type === 'in') {
+      const cwSel = $('#f_cw'), fm = $('#f_fm'), amt = $('#f_amt'), info = $('#f_dueinfo');
+      let autoAmt = !editing;
+      amt.addEventListener('input', () => autoAmt = false);
+      const refresh = () => {
+        const c = cwById(cwSel.value);
+        $('#f_cwbox').classList.toggle('hidden', !c);
+        $('#f_srcbox').classList.toggle('hidden', !!c);
+        if (!c) { info.textContent = ''; return; }
+        const month = fm.value || state.month;
+        const due = num(c.seats) * num(c.price);
+        const paid = live(DB.txns).filter(x => x.type === 'in' && x.coworkerId === c.id && x.forMonth === month && x.id !== t.id).reduce((s, x) => s + num(x.amount), 0);
+        const pending = Math.max(0, due - paid);
+        info.textContent = `${monthLabel(month)}: due ${inr(due)} · already paid ${inr(paid)} · pending ${inr(pending)}`;
+        if (autoAmt) amt.value = pending ? r2(pending) : '';
+      };
+      cwSel.addEventListener('change', () => { if (!editing) autoAmt = true; refresh(); });
+      fm.addEventListener('change', () => { if (!editing) autoAmt = true; refresh(); });
+      refresh();
+    }
+  }
+
+  function cwForm(c) {
+    const editing = !!c;
+    c = c || { id: '', name: '', phone: '', seats: 1, price: '', startDate: ymd(), endDate: '', note: '' };
+    openModal(`
+      <h2>${editing ? 'Edit' : 'Add'} coworker<button type="button" class="x" data-act="close" aria-label="Close">${ic('x')}</button></h2>
+      <form data-form="cw" data-id="${esc(c.id)}">
+        <label>Name / Company<input name="name" value="${esc(c.name)}" required></label>
+        <label>Phone<input name="phone" type="tel" value="${esc(c.phone)}"></label>
+        <div class="grid2">
+          <label>Seats<input name="seats" type="number" inputmode="numeric" min="0" step="1" value="${esc(c.seats)}" required></label>
+          <label>Price per seat / month (₹)<input name="price" type="number" inputmode="decimal" min="0" step="0.01" value="${esc(c.price)}" required></label>
+        </div>
+        <div class="grid2">
+          <label>Joining date<input name="startDate" type="date" value="${esc(c.startDate)}"></label>
+          <label>Leaving date<input name="endDate" type="date" value="${esc(c.endDate)}"></label>
+        </div>
+        <div class="hint">Leaving date sirf tab bharo jab coworker chhod de. Uske baad uska rent pending me nahi aayega.</div>
+        <label>Note<input name="note" value="${esc(c.note)}"></label>
+        <div class="foot">
+          ${editing ? `<button type="button" class="btn danger" data-act="del-cw" data-id="${c.id}">Delete</button>` : ''}
+          <button class="btn primary">${editing ? 'Update' : 'Add'}</button>
+        </div>
+      </form>`);
+  }
+
+  // ---------- CSV / JSON ----------
+  function toCSV(rows) { return rows.map(r => r.map(v => { v = String(v ?? ''); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(',')).join('\r\n'); }
+  function download(name, text, type) {
+    const blob = new Blob([text], { type });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+  function txnsCSV(list) {
+    const rows = [['Date', 'Type', 'Amount', 'Partner', 'To Partner', 'Coworker / Source', 'Rent For Month', 'Category', 'Mode', 'Note']];
+    list.sort((a, b) => a.date.localeCompare(b.date)).forEach(t => rows.push([
+      t.date, { in: 'Money In', out: 'Money Out', transfer: 'Transfer' }[t.type], r2(num(t.amount)), pName(t.partnerId),
+      t.type === 'transfer' ? pName(t.toPartnerId) : '', t.type === 'in' ? (cwById(t.coworkerId) || {}).name || t.source || '' : '',
+      t.type === 'in' ? t.forMonth || '' : '', t.category || '', t.mode || '', t.note || '']));
+    return '﻿' + toCSV(rows);
+  }
+
+  // ---------- events ----------
+  document.addEventListener('click', e => {
+    const el = e.target.closest('[data-act], [data-view]');
+    if (!el) return;
+    if (el.matches('.tabs [data-view]')) { state.view = el.dataset.view; state.filter = 'all'; render(); window.scrollTo(0, 0); return; }
+    const act = el.dataset.act, id = el.dataset.id;
+    if (act && el.tagName === 'BUTTON' && el.closest('.item') && el.closest('.item') !== el) e.stopPropagation();
+    switch (act) {
+      case 'go': state.view = el.dataset.view; render(); window.scrollTo(0, 0); break;
+      case 'close': closeModal(); break;
+      case 'new-in': txnForm('in'); break;
+      case 'new-out': txnForm('out'); break;
+      case 'new-transfer': txnForm('transfer'); break;
+      case 'collect': txnForm('in', null, { coworkerId: id, forMonth: state.month }); break;
+      case 'edit-txn': { const t = DB.txns.find(x => x.id === id); if (t) txnForm(t.type, Object.assign({}, t)); break; }
+      case 'del-txn': if (confirm('Ye entry delete karni hai?')) { softDelete('txns', id); closeModal(); commit('Deleted'); } break;
+      case 'new-cw': cwForm(); break;
+      case 'edit-cw': { const c = cwById(id); if (c) cwForm(Object.assign({}, c)); break; }
+      case 'del-cw': if (confirm('Coworker delete karna hai? (Purani payments entries rahengi.)\nAgar coworker chhod gaya hai to Delete ki jagah "Leaving date" bharo.')) { softDelete('coworkers', id); closeModal(); commit('Deleted'); } break;
+      case 'filter': state.filter = el.dataset.f; render(); break;
+      case 'settle': {
+        const { from, to, amt } = el.dataset;
+        if (!confirm(`${pName(from)} ne ${pName(to)} ko ${inr(num(amt))} de diye?`)) break;
+        const date = state.month === curMonth() ? ymd() : lastDay(state.month);
+        upsert('txns', { id: uid(), type: 'transfer', date, amount: num(amt), partnerId: from, toPartnerId: to, mode: 'Cash', note: 'Month-end settlement ' + monthLabel(state.month), createdAt: new Date().toISOString() });
+        commit('Settlement saved ✓');
+        break;
+      }
+      case 'csv-month': download(`entries-${state.month}.csv`, txnsCSV(monthTxns(state.month)), 'text/csv;charset=utf-8'); break;
+      case 'csv-all': download(`entries-all-${ymd()}.csv`, txnsCSV(live(DB.txns)), 'text/csv;charset=utf-8'); break;
+      case 'csv-cw': {
+        const rows = [['Name', 'Phone', 'Seats', 'Price per seat', 'Monthly', 'Joining', 'Leaving', 'Note']];
+        live(DB.coworkers).forEach(c => rows.push([c.name, c.phone, c.seats, c.price, num(c.seats) * num(c.price), c.startDate, c.endDate, c.note]));
+        download(`coworkers-${ymd()}.csv`, '﻿' + toCSV(rows), 'text/csv;charset=utf-8'); break;
+      }
+      case 'json-export': download(`cowork-backup-${ymd()}.json`, JSON.stringify(DB, null, 1), 'application/json'); break;
+      case 'sync-off': SYNC.token = ''; localStorage.setItem(LS_SYNC, JSON.stringify(SYNC)); render(); syncNow(); toast('Sync off (data is phone me safe hai)'); break;
+      case 'logout': localStorage.removeItem(LS_AUTH); showLogin(); break;
+    }
+  });
+
+  document.addEventListener('submit', async e => {
+    const form = e.target.closest('[data-form]');
+    if (!form) return;
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(form).entries());
+    const kind = form.dataset.form;
+
+    if (kind === 'txn') {
+      const type = form.dataset.type, err = $('#f_err');
+      const amount = num(f.amount);
+      if (amount <= 0) { err.textContent = 'Amount daalo'; return; }
+      if (!f.partnerId) { err.textContent = type === 'transfer' ? 'From partner select karo' : 'Partner select karo'; return; }
+      if (type === 'transfer' && (!f.toPartnerId || f.toPartnerId === f.partnerId)) { err.textContent = 'To partner alag select karo'; return; }
+      const old = form.dataset.id ? DB.txns.find(x => x.id === form.dataset.id) : null;
+      const t = {
+        id: old ? old.id : uid(), type, date: f.date, amount: r2(amount), partnerId: f.partnerId, mode: f.mode || '', note: (f.note || '').trim(),
+        createdAt: old ? old.createdAt : new Date().toISOString()
+      };
+      if (type === 'in') { t.coworkerId = f.coworkerId || ''; t.forMonth = t.coworkerId ? (f.forMonth || f.date.slice(0, 7)) : ''; t.source = t.coworkerId ? '' : (f.source || '').trim(); }
+      if (type === 'out') t.category = f.category;
+      if (type === 'transfer') t.toPartnerId = f.toPartnerId;
+      if (type !== 'transfer') localStorage.setItem(LS_LASTP, f.partnerId);
+      upsert('txns', t); closeModal(); commit(old ? 'Updated ✓' : 'Saved ✓');
+      return;
+    }
+    if (kind === 'cw') {
+      const old = form.dataset.id ? cwById(form.dataset.id) : null;
+      const c = Object.assign({}, old || { id: uid() }, {
+        name: f.name.trim(), phone: (f.phone || '').trim(), seats: num(f.seats), price: num(f.price),
+        startDate: f.startDate || '', endDate: f.endDate || '', note: (f.note || '').trim()
+      });
+      delete c.deleted;
+      upsert('coworkers', c); closeModal(); commit(old ? 'Updated ✓' : 'Coworker added ✓');
+      return;
+    }
+    if (kind === 'settings') {
+      const st = DB.settings;
+      st.businessName = (f.businessName || '').trim() || 'My Co-Working';
+      st.partners = st.partners.map((p, i) => ({ id: p.id, name: (f['pname_' + i] || p.name).trim(), share: num(f['pshare_' + i]) }));
+      st.categories = (f.categories || '').split('\n').map(s => s.trim()).filter(Boolean);
+      if (!st.categories.length) st.categories = DEFAULT_CATS.slice();
+      st.updatedAt = Date.now();
+      commit('Settings saved ✓');
+      return;
+    }
+    if (kind === 'sync') {
+      SYNC = { owner: f.owner.trim(), repo: f.repo.trim(), branch: f.branch.trim() || 'main', path: f.path.trim() || 'data.json', token: f.token.trim() };
+      localStorage.setItem(LS_SYNC, JSON.stringify(SYNC));
+      render(); syncNow(true);
+      return;
+    }
+    if (kind === 'hash') {
+      const h = await sha256(f.p);
+      $('#hashOut').innerHTML = `<div class="hashbox">
+        <div class="note" style="margin-top:0">GitHub par <b>config.js</b> file kholo aur ye 2 lines replace karke commit karo:</div>
+        <div class="mono" style="margin-top:6px">username: "${esc(f.u.trim())}",<br>passwordHash: "${h}"</div></div>`;
+      return;
+    }
+  });
+
+  document.addEventListener('change', async e => {
+    if (e.target.id === 'month') { state.month = e.target.value || curMonth(); render(); }
+    if (e.target.id === 'importFile') {
+      const file = e.target.files[0]; if (!file) return;
+      try {
+        const data = JSON.parse(await file.text());
+        if (!data || !data.settings || !Array.isArray(data.txns)) throw new Error('bad');
+        if (!confirm(`Backup me ${data.txns.length} entries aur ${(data.coworkers || []).length} coworkers hai. Merge kare?`)) return;
+        DB = mergeData(DB, data); commit('Restore ho gaya ✓');
+      } catch (err) { alert('Ye valid backup file nahi hai.'); }
+      e.target.value = '';
+    }
+  });
+
+  // ---------- start ----------
+  if (isAuthed()) showApp(); else showLogin();
+})();
