@@ -13,7 +13,19 @@
   const ymd = (d = new Date()) => `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`;
   const curMonth = () => ymd().slice(0, 7);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-  const num = v => { const n = parseFloat(v); return isFinite(n) ? n : 0; };
+  const num = v => { const n = parseFloat(String(v ?? '').replace(/[,\s₹]/g, '')); return isFinite(n) ? n : 0; };
+  // Indian-style amount in words (lakh / crore) so a missing or extra zero is easy to spot
+  function inWords(n) {
+    n = Math.floor(n); if (!n || n < 0) return '';
+    const a = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+    const b = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+    const two = x => x < 20 ? a[x] : b[Math.floor(x / 10)] + (x % 10 ? ' ' + a[x % 10] : '');
+    const three = x => (x >= 100 ? a[Math.floor(x / 100)] + ' Hundred' + (x % 100 ? ' ' : '') : '') + (x % 100 ? two(x % 100) : '');
+    const cr = Math.floor(n / 1e7); n %= 1e7; const lk = Math.floor(n / 1e5); n %= 1e5; const th = Math.floor(n / 1e3); n %= 1e3;
+    const p = [];
+    if (cr) p.push(three(cr) + ' Crore'); if (lk) p.push(two(lk) + ' Lakh'); if (th) p.push(two(th) + ' Thousand'); if (n) p.push(three(n));
+    return p.join(' ') + ' Rupees';
+  }
   const r2 = n => Math.round(n * 100) / 100;
   const inr = n => (n < 0 ? '-₹' : '₹') + Math.abs(r2(n)).toLocaleString('en-IN');
   const monthLabel = m => { const [y, mo] = m.split('-').map(Number); return new Date(y, mo - 1, 1).toLocaleString('en-IN', { month: 'short', year: 'numeric' }); };
@@ -446,80 +458,164 @@
   }
 
   // ---------- modal / forms ----------
-  function openModal(html) { $('#sheet').innerHTML = html; $('#modal').classList.remove('hidden'); const f = $('#sheet input:not([type=hidden]):not([type=radio]), #sheet select'); }
-  function closeModal() { $('#modal').classList.add('hidden'); $('#sheet').innerHTML = ''; }
-  $('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
+  let modalDirty = false, downOnBackdrop = false;
+  function openModal(html) {
+    $('#sheet').innerHTML = html;
+    $('#modal').classList.remove('hidden');
+    document.body.classList.add('noscroll');
+    modalDirty = false;
+  }
+  function closeModal() { $('#modal').classList.add('hidden'); $('#sheet').innerHTML = ''; document.body.classList.remove('noscroll'); modalDirty = false; }
+  function tryClose() { if (!modalDirty || confirm('Ye entry abhi save nahi hui. Band karna hai?')) closeModal(); }
+  // Backdrop closes the popup only if the press both STARTED and ENDED on it.
+  // (Selecting text in an input and releasing the finger/mouse outside no longer closes it.)
+  $('#modal').addEventListener('pointerdown', e => { downOnBackdrop = e.target.id === 'modal'; });
+  $('#modal').addEventListener('click', e => { if (e.target.id === 'modal' && downOnBackdrop) tryClose(); downOnBackdrop = false; });
+  $('#sheet').addEventListener('input', () => { modalDirty = true; });
+  $('#sheet').addEventListener('change', () => { modalDirty = true; });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#modal').classList.contains('hidden')) tryClose(); });
 
-  const seg = (name, opts, val) => `<div class="seg">${opts.map(([v, l]) => `<label><input type="radio" name="${name}" value="${esc(v)}" ${v === val ? 'checked' : ''}>${esc(l)}</label>`).join('')}</div>`;
+  const seg = (name, opts, val) => `<div class="seg" role="radiogroup">${opts.map(([v, l]) => `<label><input type="radio" name="${name}" value="${esc(v)}" ${v === val ? 'checked' : ''}>${esc(l)}</label>`).join('')}</div>`;
   const partnerOpts = () => partners().map(p => [p.id, p.name]);
   const MODES = [['Cash', 'Cash'], ['UPI', 'UPI'], ['Bank', 'Bank']];
   const defDate = () => state.month === curMonth() ? ymd() : state.month + '-01';
+  const yday = () => { const d = new Date(); d.setDate(d.getDate() - 1); return ymd(d); };
+  const finePointer = () => window.matchMedia('(pointer:fine)').matches;
 
   function txnForm(type, t, pre) {
     const editing = !!t;
-    t = t || Object.assign({ id: '', type, date: defDate(), amount: '', partnerId: lastPartner(), toPartnerId: '', mode: 'Cash', note: '', coworkerId: '', forMonth: state.month, category: '', source: '' }, pre || {});
+    t = t || Object.assign({ id: '', type, date: defDate(), amount: '', partnerId: lastPartner(), toPartnerId: '', mode: 'Cash', note: '', coworkerId: null, forMonth: state.month, category: '', source: '' }, pre || {});
+    const color = type;
     const title = { in: 'Money In', out: 'Money Out', transfer: 'Partner Transfer' }[type];
-    let body = '';
+
+    const head = (!editing && type !== 'transfer')
+      ? `<div class="typetabs" role="tablist">
+           <button type="button" role="tab" class="in ${type === 'in' ? 'on' : ''}" data-act="switch-type" data-t="in" aria-selected="${type === 'in'}">${ic('in', 'sm')} Money In</button>
+           <button type="button" role="tab" class="out ${type === 'out' ? 'on' : ''}" data-act="switch-type" data-t="out" aria-selected="${type === 'out'}">${ic('out', 'sm')} Money Out</button>
+         </div>`
+      : `<h2 class="tag"><span class="ico ${type}">${ic(type, 'sm')}</span>${editing ? 'Edit ' : ''}${title}</h2>`;
+
+    const amountBox = `
+      <div class="amt-hero ${color}">
+        <label for="f_amt">${type === 'in' ? 'Kitna aaya?' : type === 'out' ? 'Kitna kharcha hua?' : 'Kitna diya?'}</label>
+        <div class="amt-box"><span aria-hidden="true">₹</span><input id="f_amt" name="amount" type="text" inputmode="decimal" autocomplete="off" placeholder="0" value="${t.amount ? esc(t.amount) : ''}" aria-describedby="f_amtw"></div>
+        <div class="amt-words" id="f_amtw"></div>
+        <div class="amt-info" id="f_info"></div>
+        <div class="quick" id="f_quick"></div>
+      </div>`;
+
+    let who = '', what = '';
     if (type === 'in') {
       const cws = live(DB.coworkers).filter(c => !isLeft(c) || c.id === t.coworkerId).sort((a, b) => a.name.localeCompare(b.name));
-      body = `
-        <label>Coworker<select name="coworkerId" id="f_cw">
-          <option value="">— Other income (no coworker) —</option>
-          ${cws.map(c => `<option value="${c.id}" ${c.id === t.coworkerId ? 'selected' : ''}>${esc(c.name)} (${num(c.seats)} × ${inr(num(c.price))})</option>`).join('')}
-        </select></label>
-        <div id="f_cwbox" class="${t.coworkerId ? '' : 'hidden'}"><label>Rent for month<input type="month" name="forMonth" id="f_fm" value="${esc(t.forMonth || state.month)}"></label></div>
-        <div id="f_srcbox" class="${t.coworkerId ? 'hidden' : ''}"><label>Income from<input name="source" value="${esc(t.source)}" placeholder="e.g. Meeting room, Day pass"></label></div>
-        <label>Amount (₹)<input name="amount" id="f_amt" type="number" inputmode="decimal" step="0.01" min="0" value="${esc(t.amount)}" required></label>
-        <div id="f_dueinfo" class="hint"></div>
-        <div class="field"><span class="lbl">Payment kisne receive kiya?</span>${seg('partnerId', partnerOpts(), t.partnerId)}</div>`;
+      const otherChecked = editing ? !t.coworkerId : t.coworkerId === '';
+      what = `
+        <div class="field"><span class="lbl">Kisse aaya?</span>
+          ${cws.length > 6 ? `<input class="pick-search" id="f_cwq" type="search" placeholder="Coworker search karo…" aria-label="Search coworker" autocomplete="off">` : ''}
+          <div class="pick" id="f_cwlist">
+            ${cws.map(c => `<label class="pick-item" data-name="${esc(c.name.toLowerCase())}">
+                <input type="radio" name="coworkerId" value="${c.id}" ${c.id === t.coworkerId ? 'checked' : ''}>
+                <span class="pi-name">${esc(c.name)}</span><span class="pi-sub" data-pend="${c.id}"></span></label>`).join('')}
+            <label class="pick-item other" data-name="other">
+              <input type="radio" name="coworkerId" value="" ${otherChecked ? 'checked' : ''}>
+              <span class="pi-name">Other income</span><span class="pi-sub">Day pass, meeting room…</span></label>
+          </div>
+        </div>
+        <div id="f_cwbox" class="grid2 hidden"><label>Kis mahine ka rent?<input type="month" name="forMonth" id="f_fm" value="${esc(t.forMonth || state.month)}"></label></div>
+        <div id="f_srcbox" class="hidden"><label>Income kis cheez ki?<input name="source" value="${esc(t.source)}" placeholder="e.g. Meeting room, Day pass"></label></div>`;
+      who = `<div class="field"><span class="lbl">Paisa kisne liya?</span>${seg('partnerId', partnerOpts(), t.partnerId)}</div>`;
     } else if (type === 'out') {
       const cats = DB.settings.categories.slice(); if (t.category && !cats.includes(t.category)) cats.push(t.category);
-      body = `
-        <label>Expense type<select name="category" required>
-          <option value="">Select…</option>${cats.map(c => `<option ${c === t.category ? 'selected' : ''}>${esc(c)}</option>`).join('')}
-        </select></label>
-        <label>Amount (₹)<input name="amount" type="number" inputmode="decimal" step="0.01" min="0" value="${esc(t.amount)}" required></label>
-        <div class="field"><span class="lbl">Kharcha kisne kiya (kisne pay kiya)?</span>${seg('partnerId', partnerOpts(), t.partnerId)}</div>`;
+      what = `
+        <div class="field"><span class="lbl">Kis cheez ka kharcha?</span>
+          <div class="chipgrid" role="radiogroup">${cats.map(c => `<label><input type="radio" name="category" value="${esc(c)}" ${c === t.category ? 'checked' : ''}>${esc(c)}</label>`).join('')}</div>
+        </div>`;
+      who = `<div class="field"><span class="lbl">Kisne pay kiya?</span>${seg('partnerId', partnerOpts(), t.partnerId)}</div>`;
     } else {
-      body = `
-        <div class="field"><span class="lbl">Kisne diya (From)</span>${seg('partnerId', partnerOpts(), t.partnerId)}</div>
-        <div class="field"><span class="lbl">Kisko diya (To)</span>${seg('toPartnerId', partnerOpts(), t.toPartnerId)}</div>
-        <label>Amount (₹)<input name="amount" type="number" inputmode="decimal" step="0.01" min="0" value="${esc(t.amount)}" required></label>`;
+      who = `
+        <div class="field"><span class="lbl">Kisne diya?</span>${seg('partnerId', partnerOpts(), t.partnerId)}</div>
+        <div class="field"><span class="lbl">Kisko diya?</span>${seg('toPartnerId', partnerOpts(), t.toPartnerId)}</div>`;
     }
+
+    // Money In: pick coworker first, then amount fills itself. Money Out: amount first.
+    const body = type === 'in' ? what + amountBox + who : amountBox + what + who;
+
     openModal(`
-      <h2><span class="tag"><span class="ico ${type}">${ic(type, 'sm')}</span>${editing ? 'Edit ' : ''}${title}</span><button type="button" class="x" data-act="close" aria-label="Close">${ic('x')}</button></h2>
-      <form data-form="txn" data-type="${type}" data-id="${esc(t.id)}">
+      <div class="head">${head}<button type="button" class="x" data-act="close" aria-label="Close">${ic('x')}</button></div>
+      <form data-form="txn" data-type="${type}" data-id="${esc(t.id)}" novalidate>
         ${body}
-        <div class="field"><span class="lbl">Mode</span>${seg('mode', MODES, t.mode || 'Cash')}</div>
-        <label>Date<input type="date" name="date" value="${esc(t.date)}" required></label>
-        <label>Note (optional)<input name="note" value="${esc(t.note)}" placeholder="${type === 'out' ? 'e.g. June light bill' : ''}"></label>
-        <p class="err" id="f_err"></p>
+        <div class="field"><span class="lbl">Kaise mila / diya?</span>${seg('mode', MODES, t.mode || 'Cash')}</div>
+        <div class="field"><span class="lbl">Date</span>
+          <div class="date-row">
+            <button type="button" data-date="${ymd()}">Aaj</button>
+            <button type="button" data-date="${yday()}">Kal</button>
+            <input type="date" name="date" id="f_date" value="${esc(t.date)}" aria-label="Date">
+          </div>
+        </div>
+        <label>Note <span class="opt">(optional)</span><input name="note" value="${esc(t.note)}" placeholder="${type === 'out' ? 'e.g. Dec light bill' : type === 'in' ? 'e.g. advance, late fee' : ''}"></label>
         <div class="foot">
+          <p class="err" id="f_err" role="alert"></p>
           ${editing ? `<button type="button" class="btn danger" data-act="del-txn" data-id="${t.id}">Delete</button>` : ''}
-          <button class="btn primary">${editing ? 'Update' : 'Save'}</button>
+          <button class="btn save ${color}" id="f_save">${editing ? 'Update' : 'Save'}</button>
         </div>
       </form>`);
 
+    const form = $('#sheet form'), amt = $('#f_amt'), words = $('#f_amtw'), info = $('#f_info'), quick = $('#f_quick'), save = $('#f_save'), dateIn = $('#f_date');
+    let autoAmt = !editing && !t.amount;
+
+    const showAmount = () => {
+      const v = num(amt.value);
+      words.textContent = v ? `${inr(v)} · ${inWords(v)}` : '';
+      save.textContent = (editing ? 'Update' : 'Save') + (v ? ' ' + inr(v) : '');
+    };
+    const setQuick = list => { quick.innerHTML = list.map(([label, v]) => `<button type="button" data-q="${v}">${esc(label)}</button>`).join(''); };
+    const syncDateChips = () => $$('.date-row [data-date]', form).forEach(b => b.classList.toggle('on', b.dataset.date === dateIn.value));
+
+    amt.addEventListener('input', () => { autoAmt = false; $('#f_err').textContent = ''; showAmount(); });
+    quick.addEventListener('click', e => { const b = e.target.closest('[data-q]'); if (!b) return; amt.value = String(r2(Number(b.dataset.q))); autoAmt = false; modalDirty = true; showAmount(); });
+    form.addEventListener('click', e => { const b = e.target.closest('[data-date]'); if (!b) return; dateIn.value = b.dataset.date; modalDirty = true; syncDateChips(); });
+    dateIn.addEventListener('change', syncDateChips);
+
     if (type === 'in') {
-      const cwSel = $('#f_cw'), fm = $('#f_fm'), amt = $('#f_amt'), info = $('#f_dueinfo');
-      let autoAmt = !editing;
-      amt.addEventListener('input', () => autoAmt = false);
+      const fm = $('#f_fm');
+      const picked = () => { const r = $('input[name=coworkerId]:checked', form); return r ? r.value : null; };
+      const paidFor = (cid, month) => live(DB.txns).filter(x => x.type === 'in' && x.coworkerId === cid && x.forMonth === month && x.id !== t.id).reduce((s, x) => s + num(x.amount), 0);
       const refresh = () => {
-        const c = cwById(cwSel.value);
-        $('#f_cwbox').classList.toggle('hidden', !c);
-        $('#f_srcbox').classList.toggle('hidden', !!c);
-        if (!c) { info.textContent = ''; return; }
         const month = fm.value || state.month;
-        const due = num(c.seats) * num(c.price);
-        const paid = live(DB.txns).filter(x => x.type === 'in' && x.coworkerId === c.id && x.forMonth === month && x.id !== t.id).reduce((s, x) => s + num(x.amount), 0);
-        const pending = Math.max(0, due - paid);
-        info.textContent = `${monthLabel(month)}: due ${inr(due)} · already paid ${inr(paid)} · pending ${inr(pending)}`;
-        if (autoAmt) amt.value = pending ? r2(pending) : '';
+        // pending badge on every coworker tile
+        $$('[data-pend]', form).forEach(el => {
+          const c = cwById(el.dataset.pend), due = num(c.seats) * num(c.price), pend = Math.max(0, due - paidFor(c.id, month));
+          el.textContent = pend > 0 ? `Pending ${inr(pend)}` : 'Paid ✓';
+          el.className = 'pi-sub ' + (pend > 0 ? 'due' : 'paid');
+        });
+        const id = picked(), c = id ? cwById(id) : null;
+        $('#f_cwbox').classList.toggle('hidden', !c);
+        $('#f_srcbox').classList.toggle('hidden', id !== '');
+        if (!c) { info.textContent = ''; setQuick([]); return; }
+        const due = num(c.seats) * num(c.price), paid = paidFor(c.id, month), pending = Math.max(0, due - paid);
+        info.innerHTML = `${esc(monthLabel(month))}: <b>${inr(due)}</b> rent (${num(c.seats)} seat × ${inr(num(c.price))})${paid ? ` · ${inr(paid)} pehle aa chuka` : ''}`;
+        const q = []; if (pending > 0) q.push([`Pending ${inr(pending)}`, r2(pending)]); if (due && due !== pending) q.push([`Full ${inr(due)}`, r2(due)]);
+        setQuick(q);
+        if (autoAmt) { amt.value = pending ? String(r2(pending)) : ''; showAmount(); }
       };
-      cwSel.addEventListener('change', () => { if (!editing) autoAmt = true; refresh(); });
-      fm.addEventListener('change', () => { if (!editing) autoAmt = true; refresh(); });
+      form.addEventListener('change', e => { if (e.target.name === 'coworkerId' || e.target.id === 'f_fm') { if (!editing) autoAmt = true; refresh(); } });
+      const q = $('#f_cwq');
+      if (q) q.addEventListener('input', () => { const s = q.value.trim().toLowerCase(); $$('.pick-item', form).forEach(el => el.classList.toggle('hidden', !!s && el.dataset.name !== 'other' && !el.dataset.name.includes(s))); });
       refresh();
-    }
+      const sel = $('input[name=coworkerId]:checked', form); if (sel) sel.closest('.pick-item').scrollIntoView({ block: 'nearest' });
+    } else if (type === 'out') {
+      // suggest last amount paid for the same expense type (monthly bills repeat)
+      const suggest = () => {
+        const cat = ($('input[name=category]:checked', form) || {}).value;
+        if (!cat) { setQuick([]); return; }
+        const last = live(DB.txns).filter(x => x.type === 'out' && x.category === cat && x.id !== t.id).sort((a, b) => (b.date || '').localeCompare(a.date || ''))[0];
+        setQuick(last ? [[`Pichhli baar ${inr(num(last.amount))}`, r2(num(last.amount))]] : []);
+      };
+      form.addEventListener('change', e => { if (e.target.name === 'category') suggest(); });
+      suggest();
+      if (finePointer()) amt.focus();
+    } else if (finePointer()) amt.focus();
+
+    showAmount(); syncDateChips();
   }
 
   function cwForm(c) {
@@ -531,8 +627,8 @@
         <label>Name / Company<input name="name" value="${esc(c.name)}" required></label>
         <label>Phone<input name="phone" type="tel" value="${esc(c.phone)}"></label>
         <div class="grid2">
-          <label>Seats<input name="seats" type="number" inputmode="numeric" min="0" step="1" value="${esc(c.seats)}" required></label>
-          <label>Price per seat / month (₹)<input name="price" type="number" inputmode="decimal" min="0" step="0.01" value="${esc(c.price)}" required></label>
+          <label>Seats<input name="seats" type="text" inputmode="numeric" autocomplete="off" value="${esc(c.seats)}" required></label>
+          <label>Price per seat / month (₹)<input name="price" type="text" inputmode="decimal" autocomplete="off" placeholder="e.g. 4,000" value="${c.price ? esc(num(c.price).toLocaleString('en-IN')) : ''}" required></label>
         </div>
         <div class="grid2">
           <label>Joining date<input name="startDate" type="date" value="${esc(c.startDate)}"></label>
@@ -573,6 +669,14 @@
     switch (act) {
       case 'go': state.view = el.dataset.view; render(); window.scrollTo(0, 0); break;
       case 'close': closeModal(); break;
+      case 'switch-type': {
+        if (el.classList.contains('on')) break;
+        const fd = Object.fromEntries(new FormData($('#sheet form')).entries());
+        const keep = { amount: num(fd.amount) || '', date: fd.date, partnerId: fd.partnerId || lastPartner(), mode: fd.mode || 'Cash', note: fd.note || '' };
+        txnForm(el.dataset.t, null, keep);
+        modalDirty = !!keep.amount;
+        break;
+      }
       case 'new-in': txnForm('in'); break;
       case 'new-out': txnForm('out'); break;
       case 'new-transfer': txnForm('transfer'); break;
@@ -614,9 +718,17 @@
     if (kind === 'txn') {
       const type = form.dataset.type, err = $('#f_err');
       const amount = num(f.amount);
-      if (amount <= 0) { err.textContent = 'Amount daalo'; return; }
-      if (!f.partnerId) { err.textContent = type === 'transfer' ? 'From partner select karo' : 'Partner select karo'; return; }
-      if (type === 'transfer' && (!f.toPartnerId || f.toPartnerId === f.partnerId)) { err.textContent = 'To partner alag select karo'; return; }
+      const fail = (msg, sel) => {
+        err.textContent = msg;
+        const el = sel && $(sel, form);
+        if (el) { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); el.classList.add('shake'); setTimeout(() => el.classList.remove('shake'), 500); if (el.focus && el.tagName === 'INPUT') el.focus({ preventScroll: true }); }
+      };
+      if (type === 'in' && !('coworkerId' in f)) return fail('Kisse aaya? Coworker ya "Other income" chuno', '#f_cwlist');
+      if (type === 'out' && !f.category) return fail('Kis cheez ka kharcha? Ek type chuno', '.chipgrid');
+      if (amount <= 0) return fail('Amount daalo', '#f_amt');
+      if (!f.partnerId) return fail(type === 'in' ? 'Paisa kisne liya? Partner chuno' : type === 'out' ? 'Kisne pay kiya? Partner chuno' : 'Kisne diya? Partner chuno', 'input[name=partnerId]');
+      if (type === 'transfer' && (!f.toPartnerId || f.toPartnerId === f.partnerId)) return fail('Kisko diya? Dusra partner chuno', 'input[name=toPartnerId]');
+      if (!f.date) return fail('Date chuno', '#f_date');
       const old = form.dataset.id ? DB.txns.find(x => x.id === form.dataset.id) : null;
       const t = {
         id: old ? old.id : uid(), type, date: f.date, amount: r2(amount), partnerId: f.partnerId, mode: f.mode || '', note: (f.note || '').trim(),
