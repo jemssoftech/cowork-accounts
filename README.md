@@ -13,30 +13,29 @@ Ye **GitHub Pages par free** chalta hai. Koi server, hosting ya dusra database n
 
 ---
 
-## 1) GitHub Pages par live karna
+## 1) Live link
 
-1. github.com par naya repo banao, jaise `cowork-accounts`.
-   (Free GitHub Pages ke liye repo **Public** hona chahiye. Isme sirf code hai, data nahi.)
-2. Is folder ki saari files upload karo: `index.html`, `style.css`, `app.js`, `config.js`, `.nojekyll`.
-   Repo me **Add file → Upload files** se upload kar sakte ho.
-3. Repo ke **Settings → Pages** me jao. Source me **Deploy from a branch** chuno, phir branch `main` aur folder `/ (root)` select karke **Save** karo.
-4. 1-2 minute me link mil jayega: `https://<username>.github.io/cowork-accounts/`
+- **App:** https://jemssoftech.github.io/cowork-accounts/
+- **Code (public, isme koi data nahi):** https://github.com/jemssoftech/cowork-accounts
+- **Data (private):** https://github.com/jemssoftech/cowork-data
 
-**Login:** User ID `admin`, Password `admin123`. Pehle hi din ye password badal do (step 3 dekho).
+GitHub Pages on hai. Is repo me koi bhi change push karo, 1-2 minute me site update ho jayegi.
+
+**Login:** User ID `admin`. Password admin ke paas alag se diya gaya hai (code me sirf uska hash hai). Badalna ho to step 3 dekho.
 
 ---
 
 ## 2) Teeno partners ke phone me same data (GitHub sync)
 
-Sync ke bina data sirf usi phone ke browser me save hota hai. Teeno partners ko same data dekhna hai to ek **private** repo ko database ki tarah use karo:
+Sync ke bina data sirf usi phone ke browser me save hota hai. Teeno partners ko same data dekhna hai to private `cowork-data` repo database ki tarah kaam karta hai:
 
-1. Ek aur repo banao, jaise `cowork-data`, aur use **Private** rakho. Isme kuch daalne ki zarurat nahi.
-2. Token banao. **GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**:
+1. Private `cowork-data` repo pehle se bana hua hai. Isme kuch daalne ki zarurat nahi.
+2. Token banao: https://github.com/settings/personal-access-tokens/new (ya **GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**): **GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**:
    - Repository access: **Only select repositories** → `cowork-data`
    - Permissions → Repository permissions → **Contents: Read and write**
    - Expiration apni marzi se rakho (jaise 1 year)
 3. App kholo, **Settings → GitHub data sync** me ye bharo:
-   - GitHub username, repo `cowork-data`, branch `main`, file `data.json`, aur token
+   - GitHub username `jemssoftech`, repo `cowork-data`, branch `main`, file `data.json`, aur token
    - **Save & Sync** dabao
 4. Yahi step teeno partners apne-apne phone me ek baar karein (same token use kar sakte ho).
 
