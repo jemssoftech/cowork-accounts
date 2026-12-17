@@ -167,40 +167,46 @@
     return { inc, exp, profit, rows, settle, cats, count: tx.length };
   }
 
-  // ---------- rent (pro-rata by calendar days) ----------
-  // Day numbers in UTC so month lengths / DST never shift a date.
+  // ---------- rent: "30 din ka mahina" ----------
+  // Every month counts as 30 days and 1 day = monthly rent ÷ 30.
+  // Joining on day D → you pay for the days after D:  30 − D  (join 15 → 15 din, join 10 → 20 din).
+  // Joining on the 1st = full month. Leaving on day L → pay up to L. Last day of any month counts as day 30.
+  // A date range "Kab se A – Kab tak B" follows the same rule, so 15 Dec–31 Dec = 15 din and 17 Dec–17 Jan = 30 din.
   const dnum = s => { const [y, m, d] = s.split('-').map(Number); return Date.UTC(y, m - 1, d) / 864e5; };
   const dstr = n => { const d = new Date(n * 864e5); return `${d.getUTCFullYear()}-${z(d.getUTCMonth() + 1)}-${z(d.getUTCDate())}`; };
-  const daysIn = m => { const [y, mo] = m.split('-').map(Number); return new Date(Date.UTC(y, mo, 0)).getUTCDate(); };
   const nextMonth = m => { const [y, mo] = m.split('-').map(Number); return mo === 12 ? `${y + 1}-01` : `${y}-${z(mo + 1)}`; };
-  const monthSpan = m => [dnum(m + '-01'), dnum(lastDay(m))];
-  const overlap = (a1, a2, b1, b2) => Math.max(0, Math.min(a2, b2) - Math.max(a1, b1) + 1);
   const monthlyRent = c => num(c.seats) * num(c.price);
-  // one month later minus one day: 17 Dec → 16 Jan, 1 Dec → 31 Dec, 31 Jan → 28 Feb
-  const addMonthMinus1 = s => {
-    const [y, m, d] = s.split('-').map(Number); const t = new Date(Date.UTC(y, m, d));
-    if (t.getUTCDate() !== d) { t.setUTCDate(0); return dstr(t.getTime() / 864e5); }
-    return dstr(t.getTime() / 864e5 - 1);
-  };
-  const periodDays = (a, b) => dnum(b) - dnum(a) + 1;
   const fmtRange = (a, b) => `${fmtDate(a)} – ${fmtDate(b)}`;
-
-  // days a coworker is active inside month m (joining / leaving dates respected)
-  function activeDays(c, m) {
-    const [s, e] = monthSpan(m);
-    return overlap(s, e, c.startDate ? dnum(c.startDate) : -1e9, c.endDate ? dnum(c.endDate) : 1e9);
+  const isLastDay = s => s === lastDay(s.slice(0, 7));
+  const startPos = s => { const d = +s.slice(8); return d === 1 ? 0 : (isLastDay(s) ? 30 : Math.min(d, 30)); };
+  const endPos = s => isLastDay(s) ? 30 : Math.min(+s.slice(8), 30);
+  // same date next month (17 Dec → 17 Jan; 31 Jan → 28 Feb)
+  const addMonthSame = s => {
+    const [y, m, d] = s.split('-').map(Number); const t = new Date(Date.UTC(y, m, d));
+    if (t.getUTCDate() !== d) t.setUTCDate(0);
+    return dstr(t.getTime() / 864e5);
+  };
+  // rent-days of range [from, to] that fall in month m (0–30). Empty from/to = open ended.
+  function daysInMonth30(from, to, m) {
+    if (from && from.slice(0, 7) > m) return 0;
+    if (to && to.slice(0, 7) < m) return 0;
+    const s = from && from.slice(0, 7) === m ? startPos(from) : 0;
+    const e = to && to.slice(0, 7) === m ? endPos(to) : 30;
+    return Math.max(0, e - s);
   }
-  // rent due for month m: full month = seats × price; partial month = per day of that month
-  const dueFor = (c, m) => monthlyRent(c) * activeDays(c, m) / daysIn(m);
-  // weight of a date range inside month m (in "months")
-  const weightIn = (from, to, m) => { const [s, e] = monthSpan(m); return overlap(s, e, dnum(from), dnum(to)) / daysIn(m); };
-  // fair rent for any date range (sums the per-day rate of each month it touches)
-  function periodRent(c, from, to) {
+  // total rent-days of a range
+  function rangeDays(from, to) {
     if (!from || !to || to < from) return 0;
-    let total = 0;
-    for (let m = from.slice(0, 7); m <= to.slice(0, 7); m = nextMonth(m)) total += weightIn(from, to, m);
-    return monthlyRent(c) * total;
+    let n = 0; for (let m = from.slice(0, 7); m <= to.slice(0, 7); m = nextMonth(m)) n += daysInMonth30(from, to, m);
+    return n;
   }
+
+  // rent-days a coworker owes in month m (joining / leaving dates respected)
+  const activeDays = (c, m) => daysInMonth30(c.startDate || '', c.endDate || '', m);
+  const dueFor = (c, m) => monthlyRent(c) * activeDays(c, m) / 30;
+  // weight of a date range inside month m (in "months")
+  const weightIn = (from, to, m) => daysInMonth30(from, to, m) / 30;
+  const periodRent = (c, from, to) => monthlyRent(c) * rangeDays(from, to) / 30;
   // how much of a payment counts for month m. Date-range payments are spread over the months they cover.
   function creditFor(t, m) {
     if (t.periodFrom && t.periodTo) {
@@ -211,7 +217,7 @@
     return t.forMonth === m ? num(t.amount) : 0;
   }
   const paidFor = (cid, m, exceptId) => live(DB.txns).filter(t => t.type === 'in' && t.coworkerId === cid && t.id !== exceptId).reduce((s, t) => s + creditFor(t, m), 0);
-  // last day already paid via date-range payments (so the next range can start the day after)
+  // last 'Kab tak' date already paid via date-range payments (the next range starts from it)
   function lastPaidDay(cid, exceptId) {
     const ends = live(DB.txns).filter(t => t.type === 'in' && t.coworkerId === cid && t.periodTo && t.id !== exceptId).map(t => t.periodTo).sort();
     return ends.length ? ends[ends.length - 1] : '';
@@ -223,7 +229,7 @@
       .map(c => {
         const days = activeDays(c, m), due = Math.round(dueFor(c, m)), paid = Math.round(paidFor(c.id, m));
         let pending = r2(due - paid); if (pending < 1) pending = 0; // ignore paise-level rounding
-        return { c, due, paid, pending, days, full: days === daysIn(m) };
+        return { c, due, paid, pending, days, full: days === 30 };
       })
       .sort((a, b) => (b.pending > 0) - (a.pending > 0) || a.c.name.localeCompare(b.c.name));
   }
@@ -393,7 +399,7 @@
       ${d.length ? `<div class="list">${d.map(x => `
         <div class="item" data-act="${x.pending > 0 ? 'collect' : 'edit-cw'}" data-id="${x.c.id}">
           <div class="ico cw">${esc((x.c.name || '?')[0].toUpperCase())}</div>
-          <div class="grow"><div class="t1">${esc(x.c.name)}</div><div class="t2">${x.full ? `${num(x.c.seats)} seat × ${inr(num(x.c.price))} = ${inr(x.due)}` : `${x.days}/${daysIn(m)} din = ${inr(x.due)} (pro-rata)`}${x.paid ? ' · paid ' + inr(x.paid) : ''}</div></div>
+          <div class="grow"><div class="t1">${esc(x.c.name)}</div><div class="t2">${x.full ? `${num(x.c.seats)} seat × ${inr(num(x.c.price))} = ${inr(x.due)}` : `${x.days}/30 din = ${inr(x.due)}`}${x.paid ? ' · paid ' + inr(x.paid) : ''}</div></div>
           ${x.pending > 0 ? `<button class="btn sm" data-act="collect" data-id="${x.c.id}">Collect ${inr(x.pending)}</button>` : `<span class="chip get">${ic('check','sm')} Paid</span>`}
         </div>`).join('')}</div>` : `<p class="muted">Koi coworker nahi. <button class="link" data-act="new-cw">${ic('plus','sm')} Add coworker</button></p>`}
     </section>
@@ -655,7 +661,7 @@
       const defaultRange = c => {
         const mStart = (fm.value || state.month) + '-01';
         const last = lastPaidDay(c.id, t.id);
-        let from = last ? dstr(dnum(last) + 1) : (c.startDate && c.startDate > mStart ? c.startDate : mStart);
+        let from = last || (c.startDate && c.startDate > mStart ? c.startDate : mStart);  // next range continues from the last 'Kab tak'
         return [from, lastDay(from.slice(0, 7))];
       };
 
@@ -683,22 +689,22 @@
 
         if (mode === 'dates') {
           const a = pf.value, b = pt.value;
-          if (a) pquick.innerHTML = [[`Mahine ke end tak (${fmtDate(lastDay(a.slice(0, 7)))})`, lastDay(a.slice(0, 7))], [`1 mahina (${fmtDate(addMonthMinus1(a))} tak)`, addMonthMinus1(a)]]
+          if (a) pquick.innerHTML = [[`Mahine ke end tak (${fmtDate(lastDay(a.slice(0, 7)))})`, lastDay(a.slice(0, 7))], [`1 mahina (${fmtDate(addMonthSame(a))} tak)`, addMonthSame(a)]]
             .filter((x, i, arr) => arr.findIndex(y => y[1] === x[1]) === i)
             .map(([l, v]) => `<button type="button" data-to="${v}" class="${v === b ? 'on' : ''}">${esc(l)}</button>`).join('');
           if (!a || !b) { info.textContent = 'Kab se aur kab tak, dono date chuno'; setQuick([]); return; }
           if (b < a) { info.innerHTML = '<span class="c-out">"Kab tak" date "Kab se" ke baad honi chahiye</span>'; setQuick([]); return; }
           const rent = Math.round(periodRent(c, a, b));
-          info.innerHTML = `${esc(fmtRange(a, b))} · <b>${periodDays(a, b)} din</b> → <b>${inr(rent)}</b> <span class="muted">(${esc(rate)}, din ke hisab se)</span>`;
+          info.innerHTML = `${esc(fmtRange(a, b))} · <b>${rangeDays(a, b)} din</b> → <b>${inr(rent)}</b> <span class="muted">(${esc(rate)} · 1 din = ${inr(r2(monthlyRent(c) / 30))})</span>`;
           setQuick([[`Is period ka ${inr(rent)}`, rent], ...(rent !== monthlyRent(c) ? [[`Full mahina ${inr(monthlyRent(c))}`, r2(monthlyRent(c))]] : [])]);
           if (autoAmt) { amt.value = rent ? String(rent) : ''; showAmount(); }
           return;
         }
 
         pquick.innerHTML = '';
-        const days = activeDays(c, month), dim = daysIn(month), due = Math.round(dueFor(c, month)), paid = Math.round(paidFor(c.id, month, t.id)), pending = pendingIn(c, month);
+        const days = activeDays(c, month), dim = 30, due = Math.round(dueFor(c, month)), paid = Math.round(paidFor(c.id, month, t.id)), pending = pendingIn(c, month);
         if (!days) { info.innerHTML = `<span class="c-out">${esc(c.name)} ${esc(monthLabel(month))} me active nahi tha (joining / leaving date dekho)</span>`; setQuick([]); return; }
-        const partial = days < dim ? ` <span class="muted">· ${days}/${dim} din (${c.startDate && c.startDate.startsWith(month) ? fmtDate(c.startDate) + ' se join' : 'leaving date tak'})</span>` : '';
+        const partial = days < dim ? ` <span class="muted">· ${days}/${dim} din (${c.startDate && c.startDate.startsWith(month) ? fmtDate(c.startDate) + ' ko join' : 'leaving date tak'})</span>` : '';
         info.innerHTML = `${esc(monthLabel(month))}: <b>${inr(due)}</b> rent${partial} <span class="muted">(${esc(rate)})</span>${paid ? ` · ${inr(paid)} pehle aa chuka` : ''}`;
         const q = []; if (pending > 0) q.push([`Pending ${inr(pending)}`, pending]); if (due && due !== pending) q.push([`Is mahine ka ${inr(due)}`, due]);
         setQuick(q);

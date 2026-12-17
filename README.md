@@ -66,6 +66,13 @@ Isse har entry apne aap `data.json` me save ho jayegi. App kholte hi latest data
 | Coworker chhod gaya | Coworker kholo aur **Leaving date** daalo (delete mat karo, purana hisab rahega) |
 | Month end | Upar month chuno, phir Home par **Month-end settlement** dekho. Paise dene ke baad **Paid ✓** dabao. |
 
+### Mahine ke beech me join: rent kaise banta hai? (30 din ka mahina)
+- Har mahina **30 din** ka maana jata hai, aur **1 din = mahine ka rent ÷ 30**.
+- Joining date ke **baad** ke din gine jate hai: **15 ko join = 15 din**, 10 ko join = 20 din, 25 ko join = 5 din. **1 tarikh ko join = pura mahina.**
+- Chhodne (leaving) ki date tak ke din gine jate hai: 10 ko chhoda = 10 din.
+- Example: rent ₹2,000/mahina, 15 ko join → **₹1,000**.
+- Money In me **"Dates chuno"** se kisi bhi tareekh se tareekh tak ka rent le sakte ho, jaise 15 Dec – 31 Dec = 15 din = ₹1,000, ya 15 Dec – 15 Jan = 30 din = pura mahina. Agli baar period apne aap pichhli "Kab tak" date se shuru hota hai.
+
 ### Settlement kaise calculate hota hai?
 - **Profit** = us month ka total income − total expense
 - Har partner ka **cash holding** = usne jo income receive ki − jo kharcha usne pay kiya (± partner transfers)
