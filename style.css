@@ -295,3 +295,9 @@ code,.mono{font-family:"Fira Code",ui-monospace,Menlo,Consolas,monospace;font-si
 .period .field{margin-bottom:10px}
 .to-quick{margin:-4px 0 12px}
 .to-quick button.on{background:var(--navy);color:#fff;border-color:var(--navy)}
+
+/* entry row actions: edit + delete */
+.row-acts{flex:none;display:flex;gap:2px;margin-right:-4px}
+.act-btn{flex:none;display:flex;align-items:center;justify-content:center;width:36px;height:36px;border:0;border-radius:9px;background:none;color:var(--faint);cursor:pointer;transition:background-color .15s,color .15s}
+.row-acts .del-btn{margin-right:0}
+.act-btn.edit:hover,.act-btn.edit:focus-visible{background:#EFF6FF;color:#1E3A8A}

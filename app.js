@@ -54,6 +54,7 @@
     arrow: '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
     logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
     inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
+    pencil: '<path d="M21.17 6.81a2.83 2.83 0 0 0-4-4L3.84 16.17a2 2 0 0 0-.5.83l-1.32 4.35a.5.5 0 0 0 .62.62l4.35-1.32a2 2 0 0 0 .83-.5z"/><path d="m15 5 4 4"/>',
     trash: '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/>'
   };
   const ic = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n] || ''}</svg>`;
@@ -340,7 +341,8 @@
       <div class="ico ${t.type}">${ic(t.type)}</div>
       <div class="grow"><div class="t1">${esc(txnTitle(t))}</div><div class="t2">${esc(txnSub(t))}</div></div>
       <div class="amt ${cls}">${sign}${inr(num(t.amount))}</div>
-      <button type="button" class="del-btn" data-act="del-txn-quick" data-id="${t.id}" aria-label="Delete entry: ${esc(txnTitle(t))} ${inr(num(t.amount))}" title="Delete">${ic('trash', 'sm')}</button></div>`;
+      <div class="row-acts"><button type="button" class="act-btn edit" data-act="edit-txn" data-id="${t.id}" aria-label="Edit entry: ${esc(txnTitle(t))} ${inr(num(t.amount))}" title="Edit">${ic('pencil', 'sm')}</button>
+      <button type="button" class="act-btn del-btn" data-act="del-txn-quick" data-id="${t.id}" aria-label="Delete entry: ${esc(txnTitle(t))} ${inr(num(t.amount))}" title="Delete">${ic('trash', 'sm')}</button></div></div>`;
   }
 
   function viewHome() {
