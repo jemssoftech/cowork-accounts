@@ -53,12 +53,21 @@
     check: '<path d="M20 6 9 17l-5-5"/>',
     arrow: '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
     logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
-    inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>'
+    inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
+    trash: '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/>'
   };
   const ic = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n] || ''}</svg>`;
   $$('[data-icon]').forEach(el => el.innerHTML = ic(el.dataset.icon));
 
-  function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 2200); }
+  // toast(msg) — or toast(msg, undoFn) to show an "Undo" button for 7 seconds
+  function toast(msg, undo) {
+    const t = $('#toast');
+    t.innerHTML = `<span>${esc(msg)}</span>` + (undo ? '<button type="button" class="toast-undo">Undo</button>' : '');
+    t.classList.toggle('has-action', !!undo);
+    if (undo) t.querySelector('.toast-undo').onclick = () => { clearTimeout(toast._t); t.classList.remove('show'); undo(); };
+    t.classList.add('show'); clearTimeout(toast._t);
+    toast._t = setTimeout(() => t.classList.remove('show'), undo ? 7000 : 2200);
+  }
 
   // ---------- data ----------
   const DEFAULT_CATS = ['Rent', 'Electricity', 'Internet', 'Cleaning / Housekeeping', 'Maintenance / Repair', 'Tea / Coffee / Water', 'Staff Salary', 'Stationery', 'Furniture / Equipment', 'Marketing', 'Other'];
@@ -158,14 +167,63 @@
     return { inc, exp, profit, rows, settle, cats, count: tx.length };
   }
 
+  // ---------- rent (pro-rata by calendar days) ----------
+  // Day numbers in UTC so month lengths / DST never shift a date.
+  const dnum = s => { const [y, m, d] = s.split('-').map(Number); return Date.UTC(y, m - 1, d) / 864e5; };
+  const dstr = n => { const d = new Date(n * 864e5); return `${d.getUTCFullYear()}-${z(d.getUTCMonth() + 1)}-${z(d.getUTCDate())}`; };
+  const daysIn = m => { const [y, mo] = m.split('-').map(Number); return new Date(Date.UTC(y, mo, 0)).getUTCDate(); };
+  const nextMonth = m => { const [y, mo] = m.split('-').map(Number); return mo === 12 ? `${y + 1}-01` : `${y}-${z(mo + 1)}`; };
+  const monthSpan = m => [dnum(m + '-01'), dnum(lastDay(m))];
+  const overlap = (a1, a2, b1, b2) => Math.max(0, Math.min(a2, b2) - Math.max(a1, b1) + 1);
+  const monthlyRent = c => num(c.seats) * num(c.price);
+  // one month later minus one day: 17 Dec → 16 Jan, 1 Dec → 31 Dec, 31 Jan → 28 Feb
+  const addMonthMinus1 = s => {
+    const [y, m, d] = s.split('-').map(Number); const t = new Date(Date.UTC(y, m, d));
+    if (t.getUTCDate() !== d) { t.setUTCDate(0); return dstr(t.getTime() / 864e5); }
+    return dstr(t.getTime() / 864e5 - 1);
+  };
+  const periodDays = (a, b) => dnum(b) - dnum(a) + 1;
+  const fmtRange = (a, b) => `${fmtDate(a)} – ${fmtDate(b)}`;
+
+  // days a coworker is active inside month m (joining / leaving dates respected)
+  function activeDays(c, m) {
+    const [s, e] = monthSpan(m);
+    return overlap(s, e, c.startDate ? dnum(c.startDate) : -1e9, c.endDate ? dnum(c.endDate) : 1e9);
+  }
+  // rent due for month m: full month = seats × price; partial month = per day of that month
+  const dueFor = (c, m) => monthlyRent(c) * activeDays(c, m) / daysIn(m);
+  // weight of a date range inside month m (in "months")
+  const weightIn = (from, to, m) => { const [s, e] = monthSpan(m); return overlap(s, e, dnum(from), dnum(to)) / daysIn(m); };
+  // fair rent for any date range (sums the per-day rate of each month it touches)
+  function periodRent(c, from, to) {
+    if (!from || !to || to < from) return 0;
+    let total = 0;
+    for (let m = from.slice(0, 7); m <= to.slice(0, 7); m = nextMonth(m)) total += weightIn(from, to, m);
+    return monthlyRent(c) * total;
+  }
+  // how much of a payment counts for month m. Date-range payments are spread over the months they cover.
+  function creditFor(t, m) {
+    if (t.periodFrom && t.periodTo) {
+      let total = 0;
+      for (let k = t.periodFrom.slice(0, 7); k <= t.periodTo.slice(0, 7); k = nextMonth(k)) total += weightIn(t.periodFrom, t.periodTo, k);
+      return total ? num(t.amount) * weightIn(t.periodFrom, t.periodTo, m) / total : 0;
+    }
+    return t.forMonth === m ? num(t.amount) : 0;
+  }
+  const paidFor = (cid, m, exceptId) => live(DB.txns).filter(t => t.type === 'in' && t.coworkerId === cid && t.id !== exceptId).reduce((s, t) => s + creditFor(t, m), 0);
+  // last day already paid via date-range payments (so the next range can start the day after)
+  function lastPaidDay(cid, exceptId) {
+    const ends = live(DB.txns).filter(t => t.type === 'in' && t.coworkerId === cid && t.periodTo && t.id !== exceptId).map(t => t.periodTo).sort();
+    return ends.length ? ends[ends.length - 1] : '';
+  }
+
   function dues(m) {
-    const start = m + '-01', end = lastDay(m);
     return live(DB.coworkers)
-      .filter(c => (!c.startDate || c.startDate <= end) && (!c.endDate || c.endDate >= start))
+      .filter(c => activeDays(c, m) > 0)
       .map(c => {
-        const due = num(c.seats) * num(c.price);
-        const paid = live(DB.txns).filter(t => t.type === 'in' && t.coworkerId === c.id && t.forMonth === m).reduce((s, t) => s + num(t.amount), 0);
-        return { c, due, paid, pending: Math.max(0, due - paid) };
+        const days = activeDays(c, m), due = Math.round(dueFor(c, m)), paid = Math.round(paidFor(c.id, m));
+        let pending = r2(due - paid); if (pending < 1) pending = 0; // ignore paise-level rounding
+        return { c, due, paid, pending, days, full: days === daysIn(m) };
       })
       .sort((a, b) => (b.pending > 0) - (a.pending > 0) || a.c.name.localeCompare(b.c.name));
   }
@@ -262,7 +320,7 @@
   }
   function txnSub(t) {
     const bits = [fmtDate(t.date)];
-    if (t.type === 'in') { bits.push('Recd: ' + pName(t.partnerId)); if (t.forMonth) bits.push('for ' + monthLabel(t.forMonth)); }
+    if (t.type === 'in') { bits.push('Recd: ' + pName(t.partnerId)); if (t.periodFrom && t.periodTo) bits.push('for ' + fmtRange(t.periodFrom, t.periodTo)); else if (t.forMonth) bits.push('for ' + monthLabel(t.forMonth)); }
     if (t.type === 'out') bits.push('Paid: ' + pName(t.partnerId));
     if (t.type === 'transfer') bits.push('Partner transfer');
     if (t.mode) bits.push(t.mode);
@@ -275,7 +333,8 @@
     return `<div class="item" data-act="edit-txn" data-id="${t.id}">
       <div class="ico ${t.type}">${ic(t.type)}</div>
       <div class="grow"><div class="t1">${esc(txnTitle(t))}</div><div class="t2">${esc(txnSub(t))}</div></div>
-      <div class="amt ${cls}">${sign}${inr(num(t.amount))}</div></div>`;
+      <div class="amt ${cls}">${sign}${inr(num(t.amount))}</div>
+      <button type="button" class="del-btn" data-act="del-txn-quick" data-id="${t.id}" aria-label="Delete entry: ${esc(txnTitle(t))} ${inr(num(t.amount))}" title="Delete">${ic('trash', 'sm')}</button></div>`;
   }
 
   function viewHome() {
@@ -334,7 +393,7 @@
       ${d.length ? `<div class="list">${d.map(x => `
         <div class="item" data-act="${x.pending > 0 ? 'collect' : 'edit-cw'}" data-id="${x.c.id}">
           <div class="ico cw">${esc((x.c.name || '?')[0].toUpperCase())}</div>
-          <div class="grow"><div class="t1">${esc(x.c.name)}</div><div class="t2">${num(x.c.seats)} seat × ${inr(num(x.c.price))} = ${inr(x.due)}${x.paid ? ' · paid ' + inr(x.paid) : ''}</div></div>
+          <div class="grow"><div class="t1">${esc(x.c.name)}</div><div class="t2">${x.full ? `${num(x.c.seats)} seat × ${inr(num(x.c.price))} = ${inr(x.due)}` : `${x.days}/${daysIn(m)} din = ${inr(x.due)} (pro-rata)`}${x.paid ? ' · paid ' + inr(x.paid) : ''}</div></div>
           ${x.pending > 0 ? `<button class="btn sm" data-act="collect" data-id="${x.c.id}">Collect ${inr(x.pending)}</button>` : `<span class="chip get">${ic('check','sm')} Paid</span>`}
         </div>`).join('')}</div>` : `<p class="muted">Koi coworker nahi. <button class="link" data-act="new-cw">${ic('plus','sm')} Add coworker</button></p>`}
     </section>
@@ -520,7 +579,17 @@
               <span class="pi-name">Other income</span><span class="pi-sub">Day pass, meeting room…</span></label>
           </div>
         </div>
-        <div id="f_cwbox" class="grid2 hidden"><label>Kis mahine ka rent?<input type="month" name="forMonth" id="f_fm" value="${esc(t.forMonth || state.month)}"></label></div>
+        <div id="f_cwbox" class="period hidden">
+          <div class="field"><span class="lbl">Rent kis period ka?</span>${seg('ptype', [['month', 'Pura mahina'], ['dates', 'Dates chuno']], t.periodFrom ? 'dates' : 'month')}</div>
+          <div id="f_pmonth" class="grid2"><label>Kaun sa mahina?<input type="month" name="forMonth" id="f_fm" value="${esc(t.forMonth || state.month)}"></label></div>
+          <div id="f_pdates" class="hidden">
+            <div class="grid2">
+              <label>Kab se<input type="date" name="periodFrom" id="f_pf" value="${esc(t.periodFrom || '')}"></label>
+              <label>Kab tak<input type="date" name="periodTo" id="f_pt" value="${esc(t.periodTo || '')}"></label>
+            </div>
+            <div class="quick to-quick" id="f_pquick"></div>
+          </div>
+        </div>
         <div id="f_srcbox" class="hidden"><label>Income kis cheez ki?<input name="source" value="${esc(t.source)}" placeholder="e.g. Meeting room, Day pass"></label></div>`;
       who = `<div class="field"><span class="lbl">Paisa kisne liya?</span>${seg('partnerId', partnerOpts(), t.partnerId)}</div>`;
     } else if (type === 'out') {
@@ -576,28 +645,76 @@
     dateIn.addEventListener('change', syncDateChips);
 
     if (type === 'in') {
-      const fm = $('#f_fm');
+      const fm = $('#f_fm'), pf = $('#f_pf'), pt = $('#f_pt'), pquick = $('#f_pquick');
+      let autoPeriod = !t.periodFrom;   // fill From/To ourselves until the user touches them
       const picked = () => { const r = $('input[name=coworkerId]:checked', form); return r ? r.value : null; };
-      const paidFor = (cid, month) => live(DB.txns).filter(x => x.type === 'in' && x.coworkerId === cid && x.forMonth === month && x.id !== t.id).reduce((s, x) => s + num(x.amount), 0);
+      const ptype = () => ($('input[name=ptype]:checked', form) || {}).value || 'month';
+      const pendingIn = (c, month) => { const p = Math.round(dueFor(c, month) - paidFor(c.id, month, t.id)); return p < 1 ? 0 : p; };
+
+      // sensible default range: continue after the last paid range, else from joining date (or 1st of month) to month end
+      const defaultRange = c => {
+        const mStart = (fm.value || state.month) + '-01';
+        const last = lastPaidDay(c.id, t.id);
+        let from = last ? dstr(dnum(last) + 1) : (c.startDate && c.startDate > mStart ? c.startDate : mStart);
+        return [from, lastDay(from.slice(0, 7))];
+      };
+
       const refresh = () => {
-        const month = fm.value || state.month;
-        // pending badge on every coworker tile
+        const id = picked(), c = id ? cwById(id) : null, mode = ptype();
+        $('#f_cwbox').classList.toggle('hidden', !c);
+        $('#f_srcbox').classList.toggle('hidden', id !== '');
+        $('#f_pmonth').classList.toggle('hidden', mode !== 'month');
+        $('#f_pdates').classList.toggle('hidden', mode !== 'dates');
+
+        if (c && mode === 'dates' && (autoPeriod || !pf.value)) { const [a, b] = defaultRange(c); pf.value = a; pt.value = b; }
+        const month = mode === 'dates' && pf.value ? pf.value.slice(0, 7) : (fm.value || state.month);
+
+        // pending badge on every coworker tile (for the month being paid)
         $$('[data-pend]', form).forEach(el => {
-          const c = cwById(el.dataset.pend), due = num(c.seats) * num(c.price), pend = Math.max(0, due - paidFor(c.id, month));
+          const cw = cwById(el.dataset.pend);
+          if (!activeDays(cw, month)) { el.textContent = `${monthLabel(month)} me nahi`; el.className = 'pi-sub'; return; }
+          const pend = pendingIn(cw, month);
           el.textContent = pend > 0 ? `Pending ${inr(pend)}` : 'Paid ✓';
           el.className = 'pi-sub ' + (pend > 0 ? 'due' : 'paid');
         });
-        const id = picked(), c = id ? cwById(id) : null;
-        $('#f_cwbox').classList.toggle('hidden', !c);
-        $('#f_srcbox').classList.toggle('hidden', id !== '');
-        if (!c) { info.textContent = ''; setQuick([]); return; }
-        const due = num(c.seats) * num(c.price), paid = paidFor(c.id, month), pending = Math.max(0, due - paid);
-        info.innerHTML = `${esc(monthLabel(month))}: <b>${inr(due)}</b> rent (${num(c.seats)} seat × ${inr(num(c.price))})${paid ? ` · ${inr(paid)} pehle aa chuka` : ''}`;
-        const q = []; if (pending > 0) q.push([`Pending ${inr(pending)}`, r2(pending)]); if (due && due !== pending) q.push([`Full ${inr(due)}`, r2(due)]);
+
+        if (!c) { info.textContent = ''; setQuick([]); pquick.innerHTML = ''; return; }
+        const rate = `${num(c.seats)} seat × ${inr(num(c.price))}/mahina`;
+
+        if (mode === 'dates') {
+          const a = pf.value, b = pt.value;
+          if (a) pquick.innerHTML = [[`Mahine ke end tak (${fmtDate(lastDay(a.slice(0, 7)))})`, lastDay(a.slice(0, 7))], [`1 mahina (${fmtDate(addMonthMinus1(a))} tak)`, addMonthMinus1(a)]]
+            .filter((x, i, arr) => arr.findIndex(y => y[1] === x[1]) === i)
+            .map(([l, v]) => `<button type="button" data-to="${v}" class="${v === b ? 'on' : ''}">${esc(l)}</button>`).join('');
+          if (!a || !b) { info.textContent = 'Kab se aur kab tak, dono date chuno'; setQuick([]); return; }
+          if (b < a) { info.innerHTML = '<span class="c-out">"Kab tak" date "Kab se" ke baad honi chahiye</span>'; setQuick([]); return; }
+          const rent = Math.round(periodRent(c, a, b));
+          info.innerHTML = `${esc(fmtRange(a, b))} · <b>${periodDays(a, b)} din</b> → <b>${inr(rent)}</b> <span class="muted">(${esc(rate)}, din ke hisab se)</span>`;
+          setQuick([[`Is period ka ${inr(rent)}`, rent], ...(rent !== monthlyRent(c) ? [[`Full mahina ${inr(monthlyRent(c))}`, r2(monthlyRent(c))]] : [])]);
+          if (autoAmt) { amt.value = rent ? String(rent) : ''; showAmount(); }
+          return;
+        }
+
+        pquick.innerHTML = '';
+        const days = activeDays(c, month), dim = daysIn(month), due = Math.round(dueFor(c, month)), paid = Math.round(paidFor(c.id, month, t.id)), pending = pendingIn(c, month);
+        if (!days) { info.innerHTML = `<span class="c-out">${esc(c.name)} ${esc(monthLabel(month))} me active nahi tha (joining / leaving date dekho)</span>`; setQuick([]); return; }
+        const partial = days < dim ? ` <span class="muted">· ${days}/${dim} din (${c.startDate && c.startDate.startsWith(month) ? fmtDate(c.startDate) + ' se join' : 'leaving date tak'})</span>` : '';
+        info.innerHTML = `${esc(monthLabel(month))}: <b>${inr(due)}</b> rent${partial} <span class="muted">(${esc(rate)})</span>${paid ? ` · ${inr(paid)} pehle aa chuka` : ''}`;
+        const q = []; if (pending > 0) q.push([`Pending ${inr(pending)}`, pending]); if (due && due !== pending) q.push([`Is mahine ka ${inr(due)}`, due]);
         setQuick(q);
-        if (autoAmt) { amt.value = pending ? String(r2(pending)) : ''; showAmount(); }
+        if (autoAmt) { amt.value = pending ? String(pending) : ''; showAmount(); }
       };
-      form.addEventListener('change', e => { if (e.target.name === 'coworkerId' || e.target.id === 'f_fm') { if (!editing) autoAmt = true; refresh(); } });
+
+      pquick.addEventListener('click', e => { const b = e.target.closest('[data-to]'); if (!b) return; pt.value = b.dataset.to; autoPeriod = false; if (!editing) autoAmt = true; modalDirty = true; refresh(); });
+      form.addEventListener('change', e => {
+        const n = e.target.name;
+        if (n === 'periodFrom' || n === 'periodTo') {
+          autoPeriod = false;
+          if (n === 'periodFrom' && pf.value && (!pt.value || pt.value < pf.value)) pt.value = lastDay(pf.value.slice(0, 7));
+        }
+        if (n === 'coworkerId' && !t.periodFrom) autoPeriod = true;
+        if (['coworkerId', 'forMonth', 'ptype', 'periodFrom', 'periodTo'].includes(n)) { if (!editing) autoAmt = true; refresh(); }
+      });
       const q = $('#f_cwq');
       if (q) q.addEventListener('input', () => { const s = q.value.trim().toLowerCase(); $$('.pick-item', form).forEach(el => el.classList.toggle('hidden', !!s && el.dataset.name !== 'other' && !el.dataset.name.includes(s))); });
       refresh();
@@ -651,11 +768,11 @@
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   }
   function txnsCSV(list) {
-    const rows = [['Date', 'Type', 'Amount', 'Partner', 'To Partner', 'Coworker / Source', 'Rent For Month', 'Category', 'Mode', 'Note']];
+    const rows = [['Date', 'Type', 'Amount', 'Partner', 'To Partner', 'Coworker / Source', 'Rent For Month', 'Rent From', 'Rent To', 'Category', 'Mode', 'Note']];
     list.sort((a, b) => a.date.localeCompare(b.date)).forEach(t => rows.push([
       t.date, { in: 'Money In', out: 'Money Out', transfer: 'Transfer' }[t.type], r2(num(t.amount)), pName(t.partnerId),
       t.type === 'transfer' ? pName(t.toPartnerId) : '', t.type === 'in' ? (cwById(t.coworkerId) || {}).name || t.source || '' : '',
-      t.type === 'in' ? t.forMonth || '' : '', t.category || '', t.mode || '', t.note || '']));
+      t.type === 'in' ? t.forMonth || '' : '', t.periodFrom || '', t.periodTo || '', t.category || '', t.mode || '', t.note || '']));
     return '﻿' + toCSV(rows);
   }
 
@@ -682,7 +799,20 @@
       case 'new-transfer': txnForm('transfer'); break;
       case 'collect': txnForm('in', null, { coworkerId: id, forMonth: state.month }); break;
       case 'edit-txn': { const t = DB.txns.find(x => x.id === id); if (t) txnForm(t.type, Object.assign({}, t)); break; }
-      case 'del-txn': if (confirm('Ye entry delete karni hai?')) { softDelete('txns', id); closeModal(); commit('Deleted'); } break;
+      case 'del-txn':
+      case 'del-txn-quick': {
+        const t = DB.txns.find(x => x.id === id); if (!t) break;
+        const kind = { in: 'Income', out: 'Kharcha', transfer: 'Transfer' }[t.type];
+        if (!confirm(`${kind} delete karna hai?\n\n${txnTitle(t)} · ${inr(num(t.amount))} · ${fmtDate(t.date)}`)) break;
+        softDelete('txns', id);
+        if (act === 'del-txn') closeModal();
+        commit();
+        toast(`${kind} delete ho gaya`, () => {
+          const x = DB.txns.find(y => y.id === id); if (!x) return;  // look up again: a sync may have replaced DB meanwhile
+          x.deleted = false; x.updatedAt = Date.now(); commit('Entry wapas aa gayi ✓');
+        });
+        break;
+      }
       case 'new-cw': cwForm(); break;
       case 'edit-cw': { const c = cwById(id); if (c) cwForm(Object.assign({}, c)); break; }
       case 'del-cw': if (confirm('Coworker delete karna hai? (Purani payments entries rahengi.)\nAgar coworker chhod gaya hai to Delete ki jagah "Leaving date" bharo.')) { softDelete('coworkers', id); closeModal(); commit('Deleted'); } break;
@@ -724,6 +854,10 @@
         if (el) { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); el.classList.add('shake'); setTimeout(() => el.classList.remove('shake'), 500); if (el.focus && el.tagName === 'INPUT') el.focus({ preventScroll: true }); }
       };
       if (type === 'in' && !('coworkerId' in f)) return fail('Kisse aaya? Coworker ya "Other income" chuno', '#f_cwlist');
+      if (type === 'in' && f.coworkerId && f.ptype === 'dates') {
+        if (!f.periodFrom || !f.periodTo) return fail('Rent period: "Kab se" aur "Kab tak" dono date chuno', '#f_pdates');
+        if (f.periodTo < f.periodFrom) return fail('"Kab tak" date "Kab se" ke baad honi chahiye', '#f_pt');
+      }
       if (type === 'out' && !f.category) return fail('Kis cheez ka kharcha? Ek type chuno', '.chipgrid');
       if (amount <= 0) return fail('Amount daalo', '#f_amt');
       if (!f.partnerId) return fail(type === 'in' ? 'Paisa kisne liya? Partner chuno' : type === 'out' ? 'Kisne pay kiya? Partner chuno' : 'Kisne diya? Partner chuno', 'input[name=partnerId]');
@@ -734,7 +868,16 @@
         id: old ? old.id : uid(), type, date: f.date, amount: r2(amount), partnerId: f.partnerId, mode: f.mode || '', note: (f.note || '').trim(),
         createdAt: old ? old.createdAt : new Date().toISOString()
       };
-      if (type === 'in') { t.coworkerId = f.coworkerId || ''; t.forMonth = t.coworkerId ? (f.forMonth || f.date.slice(0, 7)) : ''; t.source = t.coworkerId ? '' : (f.source || '').trim(); }
+      if (type === 'in') {
+        t.coworkerId = f.coworkerId || '';
+        t.source = t.coworkerId ? '' : (f.source || '').trim();
+        t.forMonth = '';
+        if (t.coworkerId && f.ptype === 'dates') {
+          t.periodFrom = f.periodFrom; t.periodTo = f.periodTo; t.forMonth = f.periodFrom.slice(0, 7);
+        } else if (t.coworkerId) {
+          t.forMonth = f.forMonth || f.date.slice(0, 7);
+        }
+      }
       if (type === 'out') t.category = f.category;
       if (type === 'transfer') t.toPartnerId = f.toPartnerId;
       if (type !== 'transfer') localStorage.setItem(LS_LASTP, f.partnerId);

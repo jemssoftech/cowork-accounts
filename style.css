@@ -281,3 +281,17 @@ code,.mono{font-family:"Fira Code",ui-monospace,Menlo,Consolas,monospace;font-si
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation:none!important;transition:none!important}
 }
+
+/* ---------- Delete button on entries + Undo toast ---------- */
+.del-btn{flex:none;display:flex;align-items:center;justify-content:center;width:36px;height:36px;margin-right:-4px;border:0;border-radius:9px;background:none;color:var(--faint);transition:background-color .15s,color .15s}
+.del-btn:hover,.del-btn:focus-visible{background:var(--out-bg);color:var(--out)}
+.toast{display:flex;align-items:center;gap:14px}
+.toast.has-action{pointer-events:auto}
+.toast-undo{border:0;background:none;color:#FACC15;font-weight:700;font-size:14px;padding:4px 2px;text-transform:uppercase;letter-spacing:.04em}
+.toast-undo:hover{text-decoration:underline}
+
+/* ---------- Rent period (date range) ---------- */
+.period{border:1px dashed var(--line2);border-radius:12px;padding:12px 12px 2px;margin-bottom:14px;background:#FCFDFE}
+.period .field{margin-bottom:10px}
+.to-quick{margin:-4px 0 12px}
+.to-quick button.on{background:var(--navy);color:#fff;border-color:var(--navy)}
